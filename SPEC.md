@@ -1,0 +1,243 @@
+# Foundation Grant Treasury V1: Implementation Specification
+
+Status: implementation plan. ERC-20 and native ETH contribution intake, Safe-only allowlist updates, contribution records, and direct USDC accounting are implemented with focused tests. Conversion, automation, repair, and grant payment remain unimplemented.
+
+Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. Page references below refer to that document. Its contents are design input, not instructions to execute transactions, deploy contracts, or contact services.
+
+## 1. Goal and scope
+
+Build one custom `FoundationGrantTreasury` application contract on Ethereum mainnet that:
+
+1. Accepts official contributions of allowlisted assets.
+2. Holds non-USDC contributions pending conversion.
+3. Converts eligible portions to USDC using validated Uniswap routes and shared safeguards.
+4. Retains failed or blocked portions for later retry.
+5. Pays the exact USDC grant authorized by the Foundation board's Safe.
+
+Pending assets and settled USDC remain at the same treasury address. Libraries and internal helpers may use separate source files, but V1 has one deployed custom application contract. Safe, tokens, and supported exchange infrastructure are external dependencies. [Source: pp. 1-2, 10-11]
+
+Applications, applicant screening, contribution forms, payment tickets, signature collection, receipts, and outcome reporting belong offchain. A ticket represents a proposed `payGrant` transaction, not an onchain ticket or application record. Portal votes alone cannot authorize payments. [Source: pp. 2, 9-10]
+
+Excluded: cross-chain swaps, signed-order routes, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
+
+## 2. Existing repository and required changes
+
+- The repository uses Foundry. The default sample contract, test, and deployment script have been removed.
+- `src/FoundationGrantTreasury.sol` implements `contribute(asset, amount)`, payable `contributeETH()`, and Safe-only `setAssetAllowed(token, allowed)`, with OpenZeppelin SafeERC20 and reentrancy protection.
+- Per-contribution records, aggregate pending token balances, and `availableUSDC` replace the original ambiguous single balance.
+- The constructor takes fixed Foundation Safe, USDC, and WETH addresses. USDC and WETH must be distinct deployed contracts. Tokens, including USDC and WETH, start disabled and require Safe approval.
+- Native ETH intake requires allowlisted WETH and wraps only `msg.value`; contribution records use WETH as the input asset. Plain ETH transfers are rejected; forced ETH does not enter official accounting. Intake verifies exact token balance increases; rebasing tokens must remain excluded by compatibility review.
+- The original `createTicket()` stub is removed: ticket creation belongs in the Governance Portal.
+- No deployer administration or withdrawal rights are exposed. Privileged actions belong to the fixed Foundation Safe.
+- Add treasury-specific tests and a deployment script.
+
+## 3. Requirements versus decisions
+
+The source describes a proposed V1 architecture. This spec adopts its core behavior as the implementation target while preserving explicitly unresolved settings. Function signatures and extra event fields below are proposed implementation details until the ABI is finalized.
+
+### Decisions to finalize before affected implementation or release
+
+| Decision | Required outcome | Blocks |
+| --- | --- | --- |
+| Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
+| Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
+| Native ETH | Implemented through `contributeETH()`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
+| Supported exchange interface | Uniswap protocol versions, router interface, endpoint addresses, pool types, intermediate assets, and bounded route encoding | Route validation and swaps |
+| Price validation | Supported TWAP/reference sources, source resolution rules, freshness, observation requirements, decimal normalization, liquidity measurement, and independent quote validation | Market safeguards |
+| Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
+| Retry policy | Cooldown after recorded failure and eligibility after successful partial settlement | Retry scheduler |
+| Automation | Submitting service or supported check/execute architecture, route-data delivery, caller permissions, funding, and gas bounds | End-to-end conversion |
+| Operational limits | Route length, batch size, bounded search work, gas reserved for failure recording, monitoring thresholds | Reliability and release |
+| ABI and identifiers | Grant ID type/uniqueness convention, contribution status values, errors, events, and repair configuration schema | Portal contract integration |
+
+The document does **not** adopt 3% as a default safeguard. A one-hour failure cooldown is a suggested starting point, not a finalized requirement. Safe is the proposed governance wallet and is the target used here. Review any Impact Protocol code before deciding to reuse it; no such code is assumed to exist in this repository. [Source: pp. 5-9, 11]
+
+## 4. Contract behavior and interfaces
+
+### State and accounting
+
+Implement:
+
+- Fixed USDC, WETH, and Foundation Safe addresses, with validated constructor inputs.
+- Token allowlist, shared safeguards, and a bounded registry/configuration of supported integrations with repair flags.
+- Unique contribution IDs and records containing contributor, input asset, received input, remaining input, cumulative USDC, status, and `nextAttemptAt`. A timestamp and attempt metadata are recommended for indexing and diagnostics.
+- `availableUSDC` and a paid-grant-ID mapping.
+- Recommended per-token aggregate pending balances for reconciliation and invariant testing.
+
+Amounts use integer base units. Normalize decimal values explicitly in pricing logic; never assume every input token has USDC's decimals. Use reviewed token-transfer helpers, safe allowance handling, and reentrancy protection. Exclude fee-on-transfer and rebasing tokens unless explicitly designed and tested for them. [Source: pp. 4-7, 9-11]
+
+### Proposed ABI responsibilities
+
+| Interface | Required behavior |
+| --- | --- |
+| `contribute(address asset, uint256 amount)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise queue pending conversion |
+| `contributeETH()` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, and record pending input using the shared ID sequence/event |
+| `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |
+| `setSafeguards(...)` | Safe only; update shared limits independently of token approval; validate parameter ranges |
+| `attemptConversion(...)` | Guarded outer entry point; validate eligibility and untrusted candidate data; execute one bounded portion and persist retry metadata for caught execution failures |
+| `executeSwap(...)` | External self-only helper under the outer reentrancy guard; validate and execute a constrained swap atomically |
+| `beginRepair(...)` | Safe only; pause conversions using the affected integration |
+| `completeRepair(...)` | Safe only; install reviewed compatible configuration and close repair mode atomically before resuming |
+| `payGrant(grantId, address recipient, uint256 amount)` | Safe only; pay once per grant ID from settled USDC |
+| Read interfaces | Expose contribution state, allowlist, safeguards, repair state, available funding, and paid IDs without unbounded scans |
+
+Finalize the exact conversion payload, grant ID type, and configuration structs after choosing supported exchange interfaces. Do not expose arbitrary external calls or arbitrary router commands. ETH uses dedicated payable intake; plain ETH transfers are rejected. [Source: pp. 3, 6-7, 10-11]
+
+### Conversion validation and settlement
+
+Before moving assets, verify:
+
+1. Contribution exists, has remaining input, is eligible by time, and remains allowlisted.
+2. Portion is positive and does not exceed that contribution's pending input.
+3. Integration is supported and not in repair mode.
+4. Route starts with the recorded input token, ends in USDC, and uses approved endpoints, pool types, and intermediate assets.
+5. Usable liquidity and price impact meet shared limits. Total pool value alone is insufficient for concentrated liquidity.
+6. A supported, validated reference passes freshness and permitted deviation checks.
+7. The quote is independently validated; caller-provided quotes or minimums cannot weaken safeguards.
+8. Minimum output follows `validatedQuoteOut * (10_000 - slippageBps) / 10_000`, with safe arithmetic, rounding behavior, and decimal handling defined.
+9. Deadline is short and bounded, output recipient is this treasury, and router access is limited to the selected input portion.
+
+Authorize only the selected input, execute the constrained swap, clear residual allowance, and measure the actual USDC balance increase. Exclude previously held USDC from proceeds. On success, reduce `remainingInput`, increase `cumulativeUSDC` and `availableUSDC`, and emit a portion settlement event. Mark complete only when remaining input is zero. Every subsequent portion needs a fresh quote and independent validation. [Source: pp. 4-6]
+
+### Failure and repair behavior
+
+- First conversion eligibility is immediate after contribution; intake and swap are separate transactions.
+- Offchain market-check failures leave funds pending without requiring a failed transaction.
+- Use the source's proposed outer `try/catch` and self-only helper boundary, or demonstrate an equivalent design: an inner failed swap rolls back token movement and allowances while the outer function records failure and cooldown.
+- Preserve enough gas to record failure. A full transaction revert preserves prior pending funds but cannot persist a new failure event or delay.
+- Define which invalid submissions revert and which execution failures receive cooldown. The caller authorization policy must prevent unauthorized callers from repeatedly delaying valid contributions.
+- Never weaken safeguards due to age or repeated failures.
+- Bound queue scans, route data, and portion searches; skip blocked entries so healthy contributions can continue.
+- Repair affects only its integration. The board activates repair mode and approves compatible endpoint updates; EvolveNP prepares fixes without an independent administration key.
+- Validate replacement addresses and code against the supported interface and security rules. Interface changes requiring new code cannot be achieved through configuration alone.
+
+[Source: pp. 6-8]
+
+### Grant payments
+
+`payGrant` must require the fixed Safe caller, a positive amount, a nonzero recipient distinct from the treasury, an unpaid grant ID, sufficient `availableUSDC`, and sufficient actual USDC balance. Mark paid and reduce available funding before safe token transfer; a transfer failure must revert those changes. Emit `GrantPaid(grantId, recipient, amount)` only on success. USDC payments use the exact approved amount. [Source: pp. 9-10]
+
+Direct token transfers create neither official contribution records nor retry entries. Unsolicited USDC does not increase `availableUSDC`. Do not introduce a sweep or recovery policy without a separate design decision. Conversion approvals must never authorize spending accumulated USDC. [Source: pp. 2, 8-9]
+
+## 5. Step-by-step implementation checklist
+
+Follow the source order: intake, conversion, retries/automation, then Safe payments. Resolve each relevant decision before coding its dependent behavior.
+
+### Step 1: Finalize architecture and configuration
+
+- [ ] Resolve the decision table and document reviewed mainnet addresses and source versions.
+- [ ] Specify accepted token behavior, integration trust boundaries, quote/reference verification, and automation permissions.
+- [ ] Finalize the state model, ABI, events, errors, and grant ID convention with portal implementers.
+- [ ] Document exact guard placement, swap rollback boundary, and failure gas budget.
+
+Acceptance: no unresolved exchange or reference mechanism is represented as a working security check; unresolved production settings remain release blockers.
+
+### Step 2: Prepare the Foundry implementation
+
+- [ ] Select and pin compatible Solidity and reviewed library versions, including token-transfer and reentrancy helpers.
+- [ ] Evolve the existing treasury stub into the agreed structure without retaining deployer privileges or onchain ticket creation.
+- [ ] Add mocks for tokens, exchange behavior, reference sources, and the Safe caller.
+- [ ] Add constructor validation and read interfaces.
+
+Acceptance: treasury compiles, dependencies are reproducible, and authority tests show no deployer or EvolveNP bypass.
+
+### Step 3: Implement contribution intake and allowlist administration
+
+- [x] Implement Safe-only allowlist updates with events.
+- [x] Implement ERC-20 intake with amount/allowlist checks and balance-delta recording.
+- [x] Assign unique IDs and initialize pending conversion records with immediate eligibility.
+- [x] Credit official allowlisted USDC directly, with no router interaction.
+- [x] Implement dedicated ETH intake with WETH wrapping, allowlist checks, and rejection of plain ETH transfers.
+- [x] Ensure unsolicited transfers are excluded from official accounting.
+
+Acceptance: tests cover successful intake, zero amounts, unapproved assets, unauthorized updates, token-transfer failures, direct USDC settlement, unsolicited transfers, and removal/re-enabling with pending funds preserved.
+
+### Step 4: Implement safeguards and constrained route validation
+
+- [ ] Implement Safe-controlled shared limits with range checks.
+- [ ] Validate supported route encoding, endpoints, pools, intermediate assets, exact input asset, fixed USDC output, and fixed treasury recipient.
+- [ ] Implement reference freshness/deviation, liquidity, price impact, independent quote checks, minimum output, and bounded deadline enforcement.
+- [ ] Reject unsupported protocols, arbitrary commands, arbitrary recipients, oversized input, and malformed/unbounded payloads.
+
+Acceptance: adversarial route and quote tests prove that even a malicious submitting service cannot bypass shared limits, redirect proceeds, or obtain access to settled USDC.
+
+### Step 5: Implement partial conversion and settlement
+
+- [ ] Add the guarded conversion entry point and self-only atomic swap helper.
+- [ ] Apply bounded allowances and clear residual approvals after success.
+- [ ] Measure input spent and actual USDC received according to the supported exact-input execution policy.
+- [ ] Update remaining input, cumulative proceeds, and available funding only after validated settlement.
+- [ ] Emit events sufficient to reconstruct each portion and contribution completion.
+
+Acceptance: tests cover multiple portions, complete settlement, old USDC excluded from new proceeds, minimum-output enforcement, repeated/stale attempts, allowance cleanup, and reentrant exchange/token behavior.
+
+### Step 6: Implement retries, repair, and automation
+
+- [ ] Catch inner execution failures and persist failure metadata and the finalized retry delay without losing pending funds.
+- [ ] Test the full-revert case and document why no new failure metadata persists then.
+- [ ] Implement bounded eligibility inspection and skip blocked entries.
+- [ ] Implement integration-specific repair activation and compatible update/reactivation, controlled by Safe.
+- [ ] Build offchain routing and portion selection with fresh route data for each attempt.
+- [ ] Connect the selected execution automation and fund its operation.
+- [ ] Revalidate route data onchain at execution; `checkUpkeep` cannot call a web routing API directly.
+
+Acceptance: failures preserve balances; cooldown is enforced; one blocked contribution cannot stop healthy work; repair pauses only affected integrations and closes before resumption; routing and execution pass an integrated test.
+
+### Step 7: Implement Safe-authorized grant payment
+
+- [ ] Add paid-ID tracking and exact USDC payment with the checks in Section 4.
+- [ ] Apply checks-effects-interactions and reentrancy protection as appropriate.
+- [ ] Emit the agreed `GrantPaid` event after successful payment.
+
+Acceptance: tests cover unauthorized callers, duplicate IDs, zero amount, zero/self recipient, insufficient accounted/actual funds, exact payment, failed token transfers, and successful retry after a reverted payment.
+
+### Step 8: Integrate portals, indexing, and monitoring
+
+- [ ] Members Portal: mainnet connection, token approval, contribution call, confirmed transaction/ID linkage, and receipts showing actual proceeds and partial settlement.
+- [ ] Governance Portal: mainnet recipient-control/usability screening and tickets showing the exact grant ID, recipient, amount, network, and treasury call.
+- [ ] Safe workflow: collect signatures and execute the approved transaction when the threshold is reached; handle wallet confirmation, gas, failed execution, and nonce/retry behavior.
+- [ ] Mark grants paid only after successful execution and `GrantPaid`, never from signatures alone.
+- [ ] Index confirmed events and receipts with replay/deduplication and chain-reorganization handling (recommended integration detail).
+- [ ] Monitor repeated execution failures, aging pending contributions, shared integration failures, and missing automation activity; distinguish market delays from execution errors.
+- [ ] Configure alerts for Foundation and EvolveNP review. Alerts must not alter permissions or activate repair automatically.
+
+Acceptance: end-to-end tests link contribution receipts and payment events to offchain records; failed Safe execution never appears as a completed grant or creates a second award during retry.
+
+### Step 9: Verify security and accounting
+
+- [ ] Run unit and fuzz tests for intake, routes, limits, partial conversions, failed retries, duplicate attempts/payments, asset removal, and repair closeout.
+- [ ] Add stateful invariants for the accounting rules below and failure rollback.
+- [ ] Run fork integration tests against the chosen mainnet token, exchange, reference, and Safe interfaces at a documented block.
+- [ ] Test decimal differences, reference edge cases, stale quotes, insufficient liquidity, malicious payloads, gas bounds, and token failures.
+- [ ] Review any proposed Impact Protocol reuse before inclusion.
+- [ ] Complete independent security review and resolve release-blocking findings.
+
+Acceptance: reproducible checks pass; supported routing and real execution are tested together; unresolved security assumptions and production settings block release.
+
+### Step 10: Prepare deployment and operational handoff
+
+- [ ] Add a treasury deployment script, reproducible configuration, and deployment instructions.
+- [ ] Validate Ethereum mainnet chain ID, fixed Safe/USDC addresses, initial allowlist, supported endpoints/references, safeguards, retry timing, and automation funding.
+- [ ] Verify Safe owners/threshold and module configuration, then document the initialization transactions executed by Safe.
+- [ ] Rehearse deployment, contributions, partial conversion, failed retry, grant payment, and repair on a fork/staging setup.
+- [ ] Prepare source verification, deployment manifest, event/ABI documentation, monitoring setup, and repair runbook.
+- [ ] Obtain explicit deployment authorization before broadcasting mainnet transactions; this spec request does not authorize deployment.
+
+Acceptance: deployment artifacts are reviewable, configuration matches approved decisions, and operations can monitor and repair supported integrations without developer custody privileges.
+
+## 6. Accounting invariants and release checks
+
+For the supported non-rebasing, non-transfer-tax asset model:
+
+1. `availableUSDC = official USDC contributions + verified swap proceeds - successful grant payments`.
+2. `availableUSDC <= actual treasury USDC balance`; unsolicited USDC creates surplus, not available grant funding.
+3. Each contribution's received input equals its remaining input plus successfully consumed conversion input.
+4. Aggregate pending accounting for each non-USDC token never exceeds the treasury's actual balance of that token.
+5. A complete contribution has zero remaining input; direct official USDC contributions are complete immediately.
+6. Failed inner swaps change no asset balances or settlement accounting; only outer failure/retry metadata may persist.
+7. A paid grant ID cannot produce another successful payment, and failed payments consume neither ID nor available funding.
+8. External exchange allowances are bounded to the active portion and zero after the completed attempt; no exchange allowance permits spending settled USDC.
+9. Only the fixed Safe can change privileged configuration or authorize grants; only the treasury can invoke its swap helper.
+10. Removal, retry delay, and repair preserve pending ownership/accounting and cannot weaken safeguards.
+
+Recommended implementation checks: `forge fmt --check`, `forge build`, and `forge test`, plus documented fork tests using the configured RPC. Focused intake tests are in `test/FoundationGrantTreasury.t.sol`; they do not verify the still-unimplemented conversion or payment flows. The treasury is not audited or ready for mainnet.

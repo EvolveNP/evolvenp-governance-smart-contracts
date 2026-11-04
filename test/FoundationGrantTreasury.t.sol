@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.20;
+
+import {Test} from "forge-std/Test.sol";
+import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
+import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
+import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
+
+contract IntakeToken {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    enum Mode {
+        Normal,
+        NoReturn,
+        FalseReturn,
+        RevertTransfer,
+        Tax,
+        Reenter
+    }
+    Mode public mode;
+    uint8 public immutable decimals;
+
+    constructor(uint8 decimals_) {
+        decimals = decimals_;
+    }
+
+    function setMode(Mode mode_) external {
+        mode = mode_;
+    }
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        if (mode == Mode.FalseReturn) return false;
+        require(mode != Mode.RevertTransfer, "transfer reverted");
+        if (mode == Mode.Reenter) FoundationGrantTreasury(to).contribute(address(this), 1);
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += mode == Mode.Tax ? amount - 1 : amount;
+        if (mode == Mode.NoReturn) assembly { return(0, 0) }
+        return true;
+    }
+}
+
+contract IntakeWETH is IntakeToken {
+    enum DepositMode {
+        Normal,
+        RevertDeposit,
+        ShortMint,
+        ReenterETH,
+        ReenterERC20
+    }
+    DepositMode public depositMode;
+
+    constructor() IntakeToken(18) {}
+
+    function setDepositMode(DepositMode value) external {
+        depositMode = value;
+    }
+
+    function deposit() external payable {
+        require(depositMode != DepositMode.RevertDeposit, "deposit reverted");
+        if (depositMode == DepositMode.ReenterETH) FoundationGrantTreasury(msg.sender).contributeETH{value: 1}();
+        if (depositMode == DepositMode.ReenterERC20) FoundationGrantTreasury(msg.sender).contribute(address(this), 1);
+        balanceOf[msg.sender] += depositMode == DepositMode.ShortMint ? msg.value - 1 : msg.value;
+    }
+}
+
+contract FoundationGrantTreasuryTest is Test {
+    FoundationGrantTreasury internal treasury;
+    IntakeToken internal token;
+    IntakeToken internal usdc;
+    IntakeWETH internal weth;
+    address internal foundation = makeAddr("foundationSafe");
+    address internal member = makeAddr("member");
+
+    event ContributionReceived(
+        uint256 indexed contributionId, address indexed contributor, address indexed asset, uint256 amount
+    );
+    event AssetAllowlistUpdated(address indexed token, bool allowed);
+
+    function setUp() public {
+        vm.warp(1_000);
+        token = new IntakeToken(18);
+        usdc = new IntakeToken(6);
+        weth = new IntakeWETH();
+        treasury = new FoundationGrantTreasury(foundation, address(usdc), address(weth));
+        vm.startPrank(foundation);
+        treasury.setAssetAllowed(address(token), true);
+        treasury.setAssetAllowed(address(usdc), true);
+        vm.stopPrank();
+        token.mint(member, 100 ether);
+        usdc.mint(member, 100e6);
+        vm.startPrank(member);
+        token.approve(address(treasury), type(uint256).max);
+        usdc.approve(address(treasury), type(uint256).max);
+        vm.stopPrank();
+    }
+
+    function test_ContributionRecordsPendingInputAndEvent() public {
+        vm.expectEmit(true, true, true, true, address(treasury));
+        emit ContributionReceived(1, member, address(token), 2 ether);
+        vm.prank(member);
+        assertEq(treasury.contribute(address(token), 2 ether), 1);
+        (
+            uint256 id,
+            address contributor,
+            address asset,
+            uint256 amount,
+            uint256 timestamp,
+            uint256 remaining,
+            uint256 cumulative,
+            uint256 nextAttempt,
+            FoundationGrantTreasury.Status status
+        ) = treasury.contributions(1);
+        assertEq(id, 1);
+        assertEq(contributor, member);
+        assertEq(asset, address(token));
+        assertEq(amount, 2 ether);
+        assertEq(timestamp, block.timestamp);
+        assertEq(remaining, amount);
+        assertEq(cumulative, 0);
+        assertEq(nextAttempt, block.timestamp);
+        assertEq(uint256(status), uint256(FoundationGrantTreasury.Status.Pending));
+        assertEq(token.balanceOf(member), 98 ether);
+        assertEq(token.balanceOf(address(treasury)), amount);
+        assertEq(treasury.pendingBalances(address(token)), amount);
+        assertEq(treasury.availableUSDC(), 0);
+    }
+
+    function test_USDCSettlesImmediatelyInBaseUnits() public {
+        vm.prank(member);
+        treasury.contribute(address(usdc), 12_345_678);
+        (,,,,, uint256 remaining, uint256 cumulative, uint256 nextAttempt, FoundationGrantTreasury.Status status) =
+            treasury.contributions(1);
+        assertEq(remaining, 0);
+        assertEq(cumulative, 12_345_678);
+        assertEq(nextAttempt, 0);
+        assertEq(uint256(status), uint256(FoundationGrantTreasury.Status.Converted));
+        assertEq(treasury.availableUSDC(), 12_345_678);
+        assertEq(usdc.balanceOf(address(treasury)), 12_345_678);
+        assertEq(treasury.pendingBalances(address(usdc)), 0);
+    }
+
+    function testFuzz_MultipleContributionsAccumulate(uint96 first, uint96 second) public {
+        uint256 a = bound(uint256(first), 1, 50 ether);
+        uint256 b = bound(uint256(second), 1, 50 ether);
+        vm.startPrank(member);
+        assertEq(treasury.contribute(address(token), a), 1);
+        assertEq(treasury.contribute(address(token), b), 2);
+        vm.stopPrank();
+        assertEq(treasury.contributionCount(), 2);
+        assertEq(treasury.pendingBalances(address(token)), a + b);
+        assertEq(token.balanceOf(address(treasury)), a + b);
+    }
+
+    function test_AnyWalletCanContribute() public {
+        address other = makeAddr("other");
+        token.mint(other, 1);
+        vm.startPrank(other);
+        token.approve(address(treasury), 1);
+        treasury.contribute(address(token), 1);
+        vm.stopPrank();
+        (, address contributor,,,,,,,) = treasury.contributions(1);
+        assertEq(contributor, other);
+    }
+
+    function test_RejectsZeroAmount() public {
+        vm.expectRevert(FoundationGrantTreasury.InvalidAmount.selector);
+        vm.prank(member);
+        treasury.contribute(address(token), 0);
+        assertEq(treasury.contributionCount(), 0);
+    }
+
+    function test_USDCMustBeAllowlisted() public {
+        vm.prank(foundation);
+        treasury.setAssetAllowed(address(usdc), false);
+        vm.expectRevert(abi.encodeWithSelector(FoundationGrantTreasury.AssetNotAllowed.selector, address(usdc)));
+        vm.prank(member);
+        treasury.contribute(address(usdc), 1);
+    }
+
+    function test_RemovalPreservesPendingAndReenableAllowsIntake() public {
+        vm.prank(member);
+        treasury.contribute(address(token), 10);
+        vm.prank(foundation);
+        treasury.setAssetAllowed(address(token), false);
+        vm.expectRevert(abi.encodeWithSelector(FoundationGrantTreasury.AssetNotAllowed.selector, address(token)));
+        vm.prank(member);
+        treasury.contribute(address(token), 10);
+        assertEq(treasury.pendingBalances(address(token)), 10);
+        assertEq(token.balanceOf(address(treasury)), 10);
+        vm.prank(foundation);
+        treasury.setAssetAllowed(address(token), true);
+        vm.prank(member);
+        treasury.contribute(address(token), 10);
+        assertEq(treasury.pendingBalances(address(token)), 20);
+    }
+
+    function test_OnlyFoundationCanUpdateAllowlist() public {
+        vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
+        treasury.setAssetAllowed(address(token), false);
+        vm.expectEmit(true, false, false, true, address(treasury));
+        emit AssetAllowlistUpdated(address(token), false);
+        vm.prank(foundation);
+        treasury.setAssetAllowed(address(token), false);
+        assertFalse(treasury.assetAllowed(address(token)));
+    }
+
+    function test_RejectsInvalidTokenAddresses() public {
+        vm.startPrank(foundation);
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        treasury.setAssetAllowed(address(0), true);
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        treasury.setAssetAllowed(member, true);
+        vm.stopPrank();
+    }
+
+    function test_ConstructorRejectsInvalidConfiguration() public {
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        new FoundationGrantTreasury(address(0), address(usdc), address(weth));
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        new FoundationGrantTreasury(foundation, address(0), address(weth));
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        new FoundationGrantTreasury(foundation, member, address(weth));
+    }
+
+    function test_InsufficientAllowanceRollsBack() public {
+        vm.prank(member);
+        token.approve(address(treasury), 0);
+        vm.expectRevert();
+        vm.prank(member);
+        treasury.contribute(address(token), 1);
+        _assertNoContribution();
+    }
+
+    function test_InsufficientBalanceRollsBack() public {
+        vm.expectRevert();
+        vm.prank(member);
+        treasury.contribute(address(token), 101 ether);
+        _assertNoContribution();
+    }
+
+    function test_FalseReturnRejected() public {
+        token.setMode(IntakeToken.Mode.FalseReturn);
+        vm.expectRevert(abi.encodeWithSelector(SafeERC20.SafeERC20FailedOperation.selector, address(token)));
+        vm.prank(member);
+        treasury.contribute(address(token), 1);
+        _assertNoContribution();
+    }
+
+    function test_RevertingTransferRollsBack() public {
+        token.setMode(IntakeToken.Mode.RevertTransfer);
+        vm.expectRevert(bytes("transfer reverted"));
+        vm.prank(member);
+        treasury.contribute(address(token), 1);
+        _assertNoContribution();
+    }
+
+    function test_NoReturnTokenAccepted() public {
+        token.setMode(IntakeToken.Mode.NoReturn);
+        vm.prank(member);
+        treasury.contribute(address(token), 1);
+        assertEq(treasury.pendingBalances(address(token)), 1);
+    }
+
+    function test_TransferTaxRejectedAtomically() public {
+        token.setMode(IntakeToken.Mode.Tax);
+        vm.expectRevert(FoundationGrantTreasury.UnsupportedTokenTransfer.selector);
+        vm.prank(member);
+        treasury.contribute(address(token), 10);
+        _assertNoContribution();
+        assertEq(token.balanceOf(member), 100 ether);
+    }
+
+    function test_ReentrantIntakeRejected() public {
+        token.setMode(IntakeToken.Mode.Reenter);
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        vm.prank(member);
+        treasury.contribute(address(token), 1);
+        _assertNoContribution();
+    }
+
+    function test_UnsolicitedTransfersExcludedFromOfficialAccounting() public {
+        vm.startPrank(member);
+        assertTrue(token.transfer(address(treasury), 7));
+        assertTrue(usdc.transfer(address(treasury), 9));
+        assertEq(treasury.contributionCount(), 0);
+        assertEq(treasury.availableUSDC(), 0);
+        assertEq(treasury.pendingBalances(address(token)), 0);
+        treasury.contribute(address(token), 2);
+        treasury.contribute(address(usdc), 3);
+        vm.stopPrank();
+        assertEq(treasury.pendingBalances(address(token)), 2);
+        assertEq(treasury.availableUSDC(), 3);
+        assertEq(token.balanceOf(address(treasury)), 9);
+        assertEq(usdc.balanceOf(address(treasury)), 12);
+    }
+
+    function test_ERC20IntakeRejectsAttachedETH() public {
+        vm.deal(member, 1 ether);
+        vm.prank(member);
+        (bool success,) =
+            address(treasury).call{value: 1 ether}(abi.encodeCall(treasury.contribute, (address(token), 1)));
+        assertFalse(success);
+        assertEq(treasury.contributionCount(), 0);
+    }
+
+    function test_ETHWrapsAndRecordsPendingContribution() public {
+        _enableETH();
+        vm.expectEmit(true, true, true, true, address(treasury));
+        emit ContributionReceived(1, member, address(weth), 2 ether);
+        vm.prank(member);
+        assertEq(treasury.contributeETH{value: 2 ether}(), 1);
+        (
+            uint256 id,
+            address contributor,
+            address asset,
+            uint256 amount,
+            uint256 timestamp,
+            uint256 remaining,
+            uint256 cumulative,
+            uint256 nextAttempt,
+            FoundationGrantTreasury.Status status
+        ) = treasury.contributions(1);
+        assertEq(id, 1);
+        assertEq(contributor, member);
+        assertEq(asset, address(weth));
+        assertEq(amount, 2 ether);
+        assertEq(timestamp, block.timestamp);
+        assertEq(remaining, amount);
+        assertEq(cumulative, 0);
+        assertEq(nextAttempt, block.timestamp);
+        assertEq(uint256(status), uint256(FoundationGrantTreasury.Status.Pending));
+        assertEq(weth.balanceOf(address(treasury)), amount);
+        assertEq(treasury.pendingBalances(address(weth)), amount);
+        assertEq(treasury.availableUSDC(), 0);
+        assertEq(address(treasury).balance, 0);
+        assertEq(address(weth).balance, amount);
+        assertEq(member.balance, 8 ether);
+    }
+
+    function test_ETHRequiresWETHAllowlist() public {
+        vm.deal(member, 1 ether);
+        vm.expectRevert(abi.encodeWithSelector(FoundationGrantTreasury.AssetNotAllowed.selector, address(weth)));
+        vm.prank(member);
+        treasury.contributeETH{value: 1 ether}();
+        _assertNoETHContribution();
+        assertEq(member.balance, 1 ether);
+    }
+
+    function test_ETHRejectsZeroValue() public {
+        _enableETH();
+        vm.expectRevert(FoundationGrantTreasury.InvalidAmount.selector);
+        vm.prank(member);
+        treasury.contributeETH();
+        _assertNoETHContribution();
+    }
+
+    function test_ETHDepositFailureRollsBack() public {
+        _enableETH();
+        weth.setDepositMode(IntakeWETH.DepositMode.RevertDeposit);
+        vm.expectRevert(bytes("deposit reverted"));
+        vm.prank(member);
+        treasury.contributeETH{value: 1 ether}();
+        _assertNoETHContribution();
+        assertEq(member.balance, 10 ether);
+    }
+
+    function test_ETHIncorrectMintRollsBack() public {
+        _enableETH();
+        weth.setDepositMode(IntakeWETH.DepositMode.ShortMint);
+        vm.expectRevert(FoundationGrantTreasury.UnsupportedTokenTransfer.selector);
+        vm.prank(member);
+        treasury.contributeETH{value: 1 ether}();
+        _assertNoETHContribution();
+        assertEq(member.balance, 10 ether);
+    }
+
+    function test_ETHReentrancyRejected() public {
+        _enableETH();
+        weth.setDepositMode(IntakeWETH.DepositMode.ReenterETH);
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        vm.prank(member);
+        treasury.contributeETH{value: 1 ether}();
+        _assertNoETHContribution();
+    }
+
+    function test_ETHCannotReenterERC20Intake() public {
+        _enableETH();
+        weth.setDepositMode(IntakeWETH.DepositMode.ReenterERC20);
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        vm.prank(member);
+        treasury.contributeETH{value: 1 ether}();
+        _assertNoETHContribution();
+    }
+
+    function test_PlainETHTransferRejected() public {
+        _enableETH();
+        vm.prank(member);
+        (bool success,) = address(treasury).call{value: 1 ether}("");
+        assertFalse(success);
+        _assertNoETHContribution();
+        assertEq(member.balance, 10 ether);
+    }
+
+    function test_ETHRemovalPreservesPendingAndReenableWorks() public {
+        _enableETH();
+        vm.prank(member);
+        treasury.contributeETH{value: 1 ether}();
+        vm.prank(foundation);
+        treasury.setAssetAllowed(address(weth), false);
+        vm.expectRevert(abi.encodeWithSelector(FoundationGrantTreasury.AssetNotAllowed.selector, address(weth)));
+        vm.prank(member);
+        treasury.contributeETH{value: 1 ether}();
+        assertEq(treasury.pendingBalances(address(weth)), 1 ether);
+        assertEq(weth.balanceOf(address(treasury)), 1 ether);
+        vm.prank(foundation);
+        treasury.setAssetAllowed(address(weth), true);
+        vm.prank(member);
+        assertEq(treasury.contributeETH{value: 1 ether}(), 2);
+        assertEq(treasury.pendingBalances(address(weth)), 2 ether);
+    }
+
+    function testFuzz_ETHAndERC20WETHShareAccounting(uint96 first, uint96 second) public {
+        _enableETH();
+        uint256 a = bound(uint256(first), 1, 5 ether);
+        uint256 b = bound(uint256(second), 1, 5 ether);
+        // Preexisting WETH must not be included in the new ETH contribution.
+        weth.mint(address(treasury), 7);
+        weth.mint(member, b);
+        vm.startPrank(member);
+        weth.approve(address(treasury), b);
+        assertEq(treasury.contribute(address(weth), b), 1);
+        assertEq(treasury.contributeETH{value: a}(), 2);
+        vm.stopPrank();
+        assertEq(treasury.pendingBalances(address(weth)), a + b);
+        assertEq(weth.balanceOf(address(treasury)), a + b + 7);
+        assertEq(treasury.availableUSDC(), 0);
+    }
+
+    function test_ETHFromAnotherWalletAndForcedBalanceExcluded() public {
+        _enableETH();
+        address other = makeAddr("ethContributor");
+        vm.deal(other, 1 ether);
+        // Simulate ETH arriving outside the payable entry point (e.g. forced ETH).
+        vm.deal(address(treasury), 3 ether);
+        vm.prank(other);
+        treasury.contributeETH{value: 1 ether}();
+        (, address contributor,,,,,,,) = treasury.contributions(1);
+        assertEq(contributor, other);
+        assertEq(treasury.pendingBalances(address(weth)), 1 ether);
+        assertEq(address(treasury).balance, 3 ether);
+        assertEq(address(weth).balance, 1 ether);
+    }
+
+    function test_ConstructorRejectsInvalidWETH() public {
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        new FoundationGrantTreasury(foundation, address(usdc), address(0));
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        new FoundationGrantTreasury(foundation, address(usdc), member);
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        new FoundationGrantTreasury(foundation, address(usdc), address(usdc));
+    }
+
+    function _enableETH() internal {
+        vm.prank(foundation);
+        treasury.setAssetAllowed(address(weth), true);
+        vm.deal(member, 10 ether);
+    }
+
+    function _assertNoETHContribution() internal view {
+        assertEq(treasury.contributionCount(), 0);
+        assertEq(treasury.pendingBalances(address(weth)), 0);
+        assertEq(weth.balanceOf(address(treasury)), 0);
+        assertEq(treasury.availableUSDC(), 0);
+        assertEq(address(treasury).balance, 0);
+        assertEq(address(weth).balance, 0);
+    }
+
+    function _assertNoContribution() internal view {
+        assertEq(treasury.contributionCount(), 0);
+        assertEq(treasury.pendingBalances(address(token)), 0);
+        assertEq(treasury.availableUSDC(), 0);
+        assertEq(token.balanceOf(address(treasury)), 0);
+    }
+}
