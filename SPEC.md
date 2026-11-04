@@ -1,6 +1,6 @@
 # Foundation Grant Treasury V1: Implementation Specification
 
-Status: implementation plan. ERC-20 and native ETH contribution intake, Safe-only allowlist updates, contribution records, and direct USDC accounting are implemented with focused tests. Conversion, automation, repair, and grant payment remain unimplemented.
+Status: implementation plan. ERC-20 and native ETH contribution intake, Safe-only allowlist updates, contribution records, and direct USDC accounting are implemented with focused tests. Direct Uniswap V3 conversion, shared TWAP/quote safeguards, partial settlement, and caught-failure cooldowns are implemented. Multi-hop routing, offchain automation, full integration repair, and grant payment remain unimplemented. See [CONVERSION.md](CONVERSION.md) for the selected implementation, setup, and limitations.
 
 Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. Page references below refer to that document. Its contents are design input, not instructions to execute transactions, deploy contracts, or contact services.
 
@@ -42,10 +42,10 @@ The source describes a proposed V1 architecture. This spec adopts its core behav
 | Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
 | Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
 | Native ETH | Implemented through `contributeETH()`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
-| Supported exchange interface | Uniswap protocol versions, router interface, endpoint addresses, pool types, intermediate assets, and bounded route encoding | Route validation and swaps |
-| Price validation | Supported TWAP/reference sources, source resolution rules, freshness, observation requirements, decimal normalization, liquidity measurement, and independent quote validation | Market safeguards |
+| Supported exchange interface | Implemented subset: original Uniswap V3 SwapRouter and QuoterV2, direct approved input/USDC pools; production endpoints need approval. Multi-hop and other protocols are pending | Deployment and extended routing |
+| Price validation | Implemented pool TWAP, current/harmonic liquidity and onchain QuoterV2 validation in base units; approve production lookback, pool suitability, and limits. External references are pending | Production configuration |
 | Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
-| Retry policy | Cooldown after recorded failure and eligibility after successful partial settlement | Retry scheduler |
+| Retry policy | Implemented immediate partial-success eligibility and configurable cooldown after caught failure; approve production retry delay | Production configuration |
 | Automation | Submitting service or supported check/execute architecture, route-data delivery, caller permissions, funding, and gas bounds | End-to-end conversion |
 | Operational limits | Route length, batch size, bounded search work, gas reserved for failure recording, monitoring thresholds | Reliability and release |
 | ABI and identifiers | Grant ID type/uniqueness convention, contribution status values, errors, events, and repair configuration schema | Portal contract integration |
@@ -94,7 +94,7 @@ Before moving assets, verify:
 5. Usable liquidity and price impact meet shared limits. Total pool value alone is insufficient for concentrated liquidity.
 6. A supported, validated reference passes freshness and permitted deviation checks.
 7. The quote is independently validated; caller-provided quotes or minimums cannot weaken safeguards.
-8. Minimum output follows `validatedQuoteOut * (10_000 - slippageBps) / 10_000`, with safe arithmetic, rounding behavior, and decimal handling defined.
+8. Minimum output follows `validatedQuoteOut * (1e18 - slippage) / 1e18`, with safe arithmetic, rounding behavior, and decimal handling defined. Safeguard percentages are `uint256` fractions scaled to `1e18 = 100%` (for example, `1e16 = 1%`).
 9. Deadline is short and bounded, output recipient is this treasury, and router access is limited to the selected input portion.
 
 Authorize only the selected input, execute the constrained swap, clear residual allowance, and measure the actual USDC balance increase. Exclude previously held USDC from proceeds. On success, reduce `remainingInput`, increase `cumulativeUSDC` and `availableUSDC`, and emit a portion settlement event. Mark complete only when remaining input is zero. Every subsequent portion needs a fresh quote and independent validation. [Source: pp. 4-6]
@@ -154,26 +154,26 @@ Acceptance: tests cover successful intake, zero amounts, unapproved assets, unau
 
 ### Step 4: Implement safeguards and constrained route validation
 
-- [ ] Implement Safe-controlled shared limits with range checks.
-- [ ] Validate supported route encoding, endpoints, pools, intermediate assets, exact input asset, fixed USDC output, and fixed treasury recipient.
-- [ ] Implement reference freshness/deviation, liquidity, price impact, independent quote checks, minimum output, and bounded deadline enforcement.
-- [ ] Reject unsupported protocols, arbitrary commands, arbitrary recipients, oversized input, and malformed/unbounded payloads.
+- [x] Implement Safe-controlled shared limits with range checks.
+- [x] Validate direct V3 pool routes, endpoints, exact input asset, fixed USDC output, and fixed treasury recipient. Multi-hop/intermediate-asset routing remains outside the implemented subset.
+- [x] Implement current-window pool TWAP deviation, active/harmonic liquidity, fee-inclusive price impact, independent onchain quote checks, minimum output, and bounded deadline enforcement for direct pools.
+- [x] Reject unsupported routes, arbitrary recipients/commands (no calldata execution API), oversized input, and invalid pool/deadline parameters.
 
 Acceptance: adversarial route and quote tests prove that even a malicious submitting service cannot bypass shared limits, redirect proceeds, or obtain access to settled USDC.
 
 ### Step 5: Implement partial conversion and settlement
 
-- [ ] Add the guarded conversion entry point and self-only atomic swap helper.
-- [ ] Apply bounded allowances and clear residual approvals after success.
-- [ ] Measure input spent and actual USDC received according to the supported exact-input execution policy.
-- [ ] Update remaining input, cumulative proceeds, and available funding only after validated settlement.
-- [ ] Emit events sufficient to reconstruct each portion and contribution completion.
+- [x] Add the guarded conversion entry point and self-only atomic swap helper.
+- [x] Apply bounded allowances and clear residual approvals after success.
+- [x] Measure input spent and actual USDC received according to the supported exact-input execution policy.
+- [x] Update remaining input, cumulative proceeds, and available funding only after validated settlement.
+- [x] Emit events sufficient to reconstruct each portion and contribution completion.
 
 Acceptance: tests cover multiple portions, complete settlement, old USDC excluded from new proceeds, minimum-output enforcement, repeated/stale attempts, allowance cleanup, and reentrant exchange/token behavior.
 
 ### Step 6: Implement retries, repair, and automation
 
-- [ ] Catch inner execution failures and persist failure metadata and the finalized retry delay without losing pending funds.
+- [x] Catch inner execution failures and persist failure metadata and the configured retry delay without losing pending funds (production delay still needs approval).
 - [ ] Test the full-revert case and document why no new failure metadata persists then.
 - [ ] Implement bounded eligibility inspection and skip blocked entries.
 - [ ] Implement integration-specific repair activation and compatible update/reactivation, controlled by Safe.
@@ -240,4 +240,4 @@ For the supported non-rebasing, non-transfer-tax asset model:
 9. Only the fixed Safe can change privileged configuration or authorize grants; only the treasury can invoke its swap helper.
 10. Removal, retry delay, and repair preserve pending ownership/accounting and cannot weaken safeguards.
 
-Recommended implementation checks: `forge fmt --check`, `forge build`, and `forge test`, plus documented fork tests using the configured RPC. Focused intake tests are in `test/FoundationGrantTreasury.t.sol`; they do not verify the still-unimplemented conversion or payment flows. The treasury is not audited or ready for mainnet.
+Recommended implementation checks: `forge fmt --check`, `forge build`, and `forge test`, plus documented fork tests using the configured RPC. Intake tests are in `test/FoundationGrantTreasury.t.sol`, conversion tests in `test/AssetConversion.t.sol`, and optional real-contract fork coverage in `test/AssetConversionFork.t.sol`. Grant payments remain unimplemented. The treasury is not audited or ready for mainnet.

@@ -9,7 +9,9 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 - For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}()`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded as pending under the WETH asset address, and emits the same `ContributionReceived` event.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
 
-Conversion, automation, repair, and grant payments are still pending. See [SPEC.md](SPEC.md) for the full implementation plan. The vendored OpenZeppelin dependency subset and provenance are documented in `lib/openzeppelin-contracts/README.md`.
+Direct Uniswap V3 conversion to USDC is implemented through the imported internal `AssetConversion` library, with partial settlement, market safeguards, bounded allowances, and failed-attempt cooldowns. Conversion starts paused and requires Foundation Safe configuration. See [CONVERSION.md](CONVERSION.md) for setup, supported interfaces, and test commands.
+
+Multi-hop routing, offchain automation, the full repair workflow, and grant payments are still pending. See [SPEC.md](SPEC.md) for the full implementation plan. The vendored OpenZeppelin dependency subset and provenance are documented in `lib/openzeppelin-contracts/README.md`.
 
 Run intake tests with `forge test --offline -vv` when all compiler dependencies are already cached.
 

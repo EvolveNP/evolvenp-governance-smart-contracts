@@ -5,6 +5,7 @@ import {IERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/IERC20
 import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
+import {AssetConversion} from "./libraries/AssetConversion.sol";
 
 contract FoundationGrantTreasury is ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -14,6 +15,34 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     address public immutable weth;
     uint256 public contributionCount;
     uint256 public availableUSDC;
+
+    AssetConversion.Integration public conversionIntegration;
+    AssetConversion.Safeguards public safeguards;
+    bool public conversionPaused = true;
+    mapping(address => bool) public conversionOperators;
+    mapping(address => bool) public conversionPools;
+    mapping(uint256 => uint256) public failedAttempts;
+
+    error ConversionUnavailable();
+    error OnlyConversionOperator();
+    error InvalidContribution();
+    error ConversionNotEligible();
+    error OnlySelf();
+    error InsufficientExecutionGas();
+
+    event ConversionIntegrationUpdated(address indexed router, address indexed quoter, address indexed factory);
+    event SafeguardsUpdated(AssetConversion.Safeguards safeguards);
+    event ConversionOperatorUpdated(address indexed operator, bool allowed);
+    event ConversionPoolUpdated(address indexed pool, bool allowed);
+    event ConversionPauseUpdated(bool paused);
+    event ContributionConverted(
+        uint256 indexed contributionId,
+        address indexed asset,
+        uint256 inputSpent,
+        uint256 usdcReceived,
+        uint256 remainingInput
+    );
+    event ConversionFailed(uint256 indexed contributionId, uint256 nextAttemptAt);
 
     enum Status {
         Pending,
@@ -116,6 +145,94 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         if (token.code.length == 0) revert InvalidAddress();
         assetAllowed[token] = allowed;
         emit AssetAllowlistUpdated(token, allowed);
+    }
+
+    /// @notice Integration changes require conversions to be paused first.
+    function setConversionIntegration(AssetConversion.Integration calldata integration) external onlyByFoundation {
+        if (!conversionPaused) revert ConversionUnavailable();
+        AssetConversion.validateIntegration(integration);
+        conversionIntegration = integration;
+        emit ConversionIntegrationUpdated(integration.router, integration.quoter, integration.factory);
+    }
+
+    function setSafeguards(AssetConversion.Safeguards calldata limits) external onlyByFoundation {
+        AssetConversion.validateSafeguards(limits);
+        safeguards = limits;
+        emit SafeguardsUpdated(limits);
+    }
+
+    function setConversionOperator(address operator, bool allowed) external onlyByFoundation {
+        if (operator == address(0)) revert InvalidAddress();
+        conversionOperators[operator] = allowed;
+        emit ConversionOperatorUpdated(operator, allowed);
+    }
+
+    function setConversionPool(address asset, address pool, bool allowed) external onlyByFoundation {
+        if (allowed) {
+            AssetConversion.validateRoute(conversionIntegration, AssetConversion.Request(asset, usdc, pool, 0, 0));
+        }
+        conversionPools[pool] = allowed;
+        emit ConversionPoolUpdated(pool, allowed);
+    }
+
+    function setConversionPaused(bool paused) external onlyByFoundation {
+        if (!paused && (conversionIntegration.router == address(0) || safeguards.twapWindow == 0)) {
+            revert ConversionUnavailable();
+        }
+        conversionPaused = paused;
+        emit ConversionPauseUpdated(paused);
+    }
+
+    /// @notice Settles one selected portion; an authorized service supplies a pool and deadline, never arbitrary calldata.
+    /// @return success False when the atomic inner attempt failed and a retry delay was recorded.
+    function attemptConversion(uint256 contributionId, address pool, uint256 amountIn, uint256 deadline)
+        external
+        nonReentrant
+        returns (bool success)
+    {
+        if (msg.sender != foundationAddress && !conversionOperators[msg.sender]) {
+            revert OnlyConversionOperator();
+        }
+        if (conversionPaused) revert ConversionUnavailable();
+        Contribution storage contribution = contributions[contributionId];
+        if (contribution.id == 0 || contribution.status != Status.Pending) revert InvalidContribution();
+        if (!assetAllowed[contribution.asset]) revert AssetNotAllowed(contribution.asset);
+        if (amountIn == 0 || amountIn > contribution.remainingInput) revert InvalidAmount();
+        if (block.timestamp < contribution.nextAttemptAt) revert ConversionNotEligible();
+        if (!conversionPools[pool]) revert AssetConversion.InvalidRoute();
+        AssetConversion.Request memory request =
+            AssetConversion.Request(contribution.asset, usdc, pool, amountIn, deadline);
+        AssetConversion.validateRoute(conversionIntegration, request);
+        if (deadline < block.timestamp || deadline - block.timestamp > safeguards.maxDeadlineDelay) {
+            revert AssetConversion.InvalidDeadline();
+        }
+        uint256 executionGas = safeguards.executionGasLimit;
+        // Cover EIP-150 forwarding and preserve gas for cooldown/event writes after an inner OOG.
+        if (gasleft() < executionGas + executionGas / 63 + 100_000) revert InsufficientExecutionGas();
+        try this.executeSwap{gas: executionGas}(request) returns (uint256 proceeds) {
+            contribution.remainingInput -= amountIn;
+            contribution.cumulativeUSDC += proceeds;
+            contribution.nextAttemptAt = contribution.remainingInput == 0 ? 0 : block.timestamp;
+            if (contribution.remainingInput == 0) contribution.status = Status.Converted;
+            pendingBalances[contribution.asset] -= amountIn;
+            availableUSDC += proceeds;
+            emit ContributionConverted(
+                contributionId, contribution.asset, amountIn, proceeds, contribution.remainingInput
+            );
+            return true;
+        } catch {
+            // Do not copy unbounded revert data from external integrations.
+            contribution.nextAttemptAt = block.timestamp + safeguards.retryDelay;
+            failedAttempts[contributionId]++;
+            emit ConversionFailed(contributionId, contribution.nextAttemptAt);
+            return false;
+        }
+    }
+
+    /// @dev Only invoked through the guarded outer attempt. A revert rolls back approvals and all swap effects.
+    function executeSwap(AssetConversion.Request calldata request) external returns (uint256 proceeds) {
+        if (msg.sender != address(this)) revert OnlySelf();
+        return AssetConversion.execute(conversionIntegration, safeguards, request);
     }
 
     function _checkFoundation() internal view {
