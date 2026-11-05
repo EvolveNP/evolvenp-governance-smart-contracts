@@ -36,3 +36,11 @@ jobs:
 
       - name: Run Forge tests
         run: forge test -vvv
+
+      - name: Require 100% production coverage
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p .coverage
+          forge coverage --exclude-tests --report summary --report lcov --report-file .coverage/lcov.info | tee .coverage/summary.txt
+          python3 script/check_coverage.py .coverage/summary.txt

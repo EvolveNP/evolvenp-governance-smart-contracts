@@ -15,6 +15,33 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     address public immutable weth;
     uint256 public contributionCount;
     uint256 public availableUSDC;
+    uint256 public ticketCount;
+
+    enum TicketStatus {
+        Pending,
+        Paid,
+        Cancelled
+    }
+
+    struct Ticket {
+        address recipient;
+        uint256 amount;
+        bytes32 applicationHash;
+        TicketStatus status;
+    }
+
+    mapping(uint256 => Ticket) public tickets;
+
+    error InvalidRecipient();
+    error InvalidApplicationHash();
+    error InvalidTicket();
+    error TicketNotPending();
+    error InsufficientAvailableUSDC();
+    error InsufficientUSDCBalance();
+
+    event TicketCreated(uint256 indexed ticketId, address indexed recipient, uint256 amount, bytes32 applicationHash);
+    event TicketCancelled(uint256 indexed ticketId);
+    event GrantPaid(uint256 indexed ticketId, address indexed recipient, uint256 amount);
 
     AssetConversion.Integration public conversionIntegration;
     AssetConversion.Safeguards public safeguards;
@@ -291,6 +318,62 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     function executeSwap(AssetConversion.Request calldata request) external returns (uint256 proceeds) {
         if (msg.sender != address(this)) revert OnlySelf();
         return AssetConversion.execute(conversionIntegration, safeguards, request);
+    }
+
+    /// @notice Registers an immutable grant payment ticket without reserving USDC.
+    /// @dev Foundation only. IDs start at one. Application screening and duplicate-application
+    /// checks remain offchain; the hash is a reference, not proof of application validity.
+    /// Corrections require cancelling the pending ticket and creating a replacement.
+    /// @param _recipient Nonzero USDC recipient distinct from this treasury.
+    /// @param _amount Positive payment amount in USDC base units.
+    /// @param _applicationHash Nonzero hash linking the ticket to its screened application/award record.
+    /// @return ticketId Newly allocated ticket ID, independent of contribution IDs.
+    function createTicket(address _recipient, uint256 _amount, bytes32 _applicationHash)
+        external
+        onlyByFoundation
+        nonReentrant
+        returns (uint256 ticketId)
+    {
+        if (_recipient == address(0) || _recipient == address(this)) revert InvalidRecipient();
+        if (_amount == 0) revert InvalidAmount();
+        if (_applicationHash == bytes32(0)) revert InvalidApplicationHash();
+        ticketId = ++ticketCount;
+        tickets[ticketId] = Ticket(_recipient, _amount, _applicationHash, TicketStatus.Pending);
+        emit TicketCreated(ticketId, _recipient, _amount, _applicationHash);
+    }
+
+    /// @notice Pays the exact recipient and amount stored in a pending ticket.
+    /// @dev Foundation only. Requires sufficient accounted and actual USDC. Marks the ticket
+    /// paid and reduces available funding before transfer; a failed transfer reverts all changes.
+    /// Neither intake approval nor conversion pause affects payment of already-settled USDC.
+    /// @param _ticketId Existing pending ticket approved for execution by the Foundation Safe.
+    function payGrant(uint256 _ticketId) external onlyByFoundation nonReentrant {
+        Ticket storage ticket = _pendingTicket(_ticketId);
+        uint256 amount = ticket.amount;
+        if (amount > availableUSDC) revert InsufficientAvailableUSDC();
+        if (amount > IERC20(usdc).balanceOf(address(this))) revert InsufficientUSDCBalance();
+        ticket.status = TicketStatus.Paid;
+        availableUSDC -= amount;
+        IERC20(usdc).safeTransfer(ticket.recipient, amount);
+        emit GrantPaid(_ticketId, ticket.recipient, amount);
+    }
+
+    /// @notice Permanently cancels an unpaid ticket without changing treasury balances.
+    /// @dev Foundation only. Paid/cancelled tickets cannot be cancelled or reused.
+    /// @param _ticketId Existing pending ticket to cancel.
+    function cancelTicket(uint256 _ticketId) external onlyByFoundation nonReentrant {
+        Ticket storage ticket = _pendingTicket(_ticketId);
+        ticket.status = TicketStatus.Cancelled;
+        emit TicketCancelled(_ticketId);
+    }
+
+    /// @dev Resolves a ticket and rejects unknown IDs or terminal ticket states.
+    /// @param _ticketId Sequential ticket ID to validate.
+    /// @return ticket Storage reference to the validated pending ticket.
+    function _pendingTicket(uint256 _ticketId) internal view returns (Ticket storage ticket) {
+        if (_ticketId == 0 || _ticketId > ticketCount) revert InvalidTicket();
+        ticket = tickets[_ticketId];
+        if (ticket.status != TicketStatus.Pending) revert TicketNotPending();
     }
 
     /// @dev Reverts with OnlyFoundation unless msg.sender equals the fixed Foundation address.

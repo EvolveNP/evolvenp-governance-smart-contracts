@@ -11,7 +11,9 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 
 Direct Uniswap V3 conversion to USDC is implemented through the imported internal `AssetConversion` library, with partial settlement, market safeguards, bounded allowances, and failed-attempt cooldowns. Conversion starts paused and requires Foundation Safe configuration. See [CONVERSION.md](CONVERSION.md) for setup, supported interfaces, and test commands.
 
-Multi-hop routing, offchain automation, the full repair workflow, and grant payments are still pending. See [SPEC.md](SPEC.md) for the full implementation plan. The vendored OpenZeppelin dependency subset and provenance are documented in `lib/openzeppelin-contracts/README.md`.
+Onchain tickets are implemented with Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable payment details and do not reserve funds. See [TICKETS.md](TICKETS.md) for lifecycle, events, and the 100% production coverage check.
+
+Multi-hop routing, offchain automation, and the full repair workflow are still pending. See [SPEC.md](SPEC.md) for the full implementation plan. The vendored OpenZeppelin dependency subset and provenance are documented in `lib/openzeppelin-contracts/README.md`.
 
 Run intake tests with `forge test --offline -vv` when all compiler dependencies are already cached.
 

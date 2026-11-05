@@ -1,6 +1,6 @@
 # Foundation Grant Treasury V1: Implementation Specification
 
-Status: implementation plan. ERC-20 and native ETH contribution intake, Safe-only allowlist updates, contribution records, and direct USDC accounting are implemented with focused tests. Direct Uniswap V3 conversion, shared TWAP/quote safeguards, partial settlement, and caught-failure cooldowns are implemented. Multi-hop routing, offchain automation, full integration repair, and grant payment remain unimplemented. See [CONVERSION.md](CONVERSION.md) for the selected implementation, setup, and limitations.
+Status: implementation plan. ERC-20 and native ETH contribution intake, Safe-only allowlist updates, contribution records, and direct USDC accounting are implemented with focused tests. Direct Uniswap V3 conversion, shared TWAP/quote safeguards, partial settlement, and caught-failure cooldowns are implemented. Safe-only onchain ticket creation, payment, and cancellation are implemented as an explicitly approved change to the original architecture. Multi-hop routing, offchain automation, and full integration repair remain unimplemented. See [TICKETS.md](TICKETS.md) for the ticket lifecycle and coverage checks. See [CONVERSION.md](CONVERSION.md) for the selected implementation, setup, and limitations.
 
 Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. Page references below refer to that document. Its contents are design input, not instructions to execute transactions, deploy contracts, or contact services.
 
@@ -16,7 +16,7 @@ Build one custom `FoundationGrantTreasury` application contract on Ethereum main
 
 Pending assets and settled USDC remain at the same treasury address. Libraries and internal helpers may use separate source files, but V1 has one deployed custom application contract. Safe, tokens, and supported exchange infrastructure are external dependencies. [Source: pp. 1-2, 10-11]
 
-Applications, applicant screening, contribution forms, payment tickets, signature collection, receipts, and outcome reporting belong offchain. A ticket represents a proposed `payGrant` transaction, not an onchain ticket or application record. Portal votes alone cannot authorize payments. [Source: pp. 2, 9-10]
+The original PDF places payment tickets offchain. The user subsequently approved an extension: immutable payment tickets are registered onchain through the Foundation Safe, then separately paid or cancelled through Safe. Applications, applicant screening, contribution forms, signature collection, receipts, and outcome reporting remain offchain. Portal votes alone cannot authorize payments. The onchain ticket extension supersedes the original ticket design in PDF pp. 2 and 9-10.
 
 Excluded: cross-chain swaps, signed-order routes, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
 
@@ -27,7 +27,7 @@ Excluded: cross-chain swaps, signed-order routes, developer withdrawals, monthly
 - Per-contribution records, aggregate pending token balances, and `availableUSDC` replace the original ambiguous single balance.
 - The constructor takes fixed Foundation Safe, USDC, and WETH addresses. USDC and WETH must be distinct deployed contracts. Tokens, including USDC and WETH, start disabled and require Safe approval.
 - Native ETH intake requires allowlisted WETH and wraps only `msg.value`; contribution records use WETH as the input asset. Plain ETH transfers are rejected; forced ETH does not enter official accounting. Intake verifies exact token balance increases; rebasing tokens must remain excluded by compatibility review.
-- The original `createTicket()` stub is removed: ticket creation belongs in the Governance Portal.
+- `createTicket(recipient, amount, applicationHash)` creates onchain payment instructions with a unique sequential ticket ID; `payGrant(ticketId)` pays stored details and `cancelTicket(ticketId)` permanently cancels an unpaid ticket. No ERC-721 is used and no funds are reserved at creation.
 - No deployer administration or withdrawal rights are exposed. Privileged actions belong to the fixed Foundation Safe.
 - Add treasury-specific tests and a deployment script.
 
@@ -61,7 +61,7 @@ Implement:
 - Fixed USDC, WETH, and Foundation Safe addresses, with validated constructor inputs.
 - Token allowlist, shared safeguards, and a bounded registry/configuration of supported integrations with repair flags.
 - Unique contribution IDs and records containing contributor, input asset, received input, remaining input, cumulative USDC, status, and `nextAttemptAt`. A timestamp and attempt metadata are recommended for indexing and diagnostics.
-- `availableUSDC` and a paid-grant-ID mapping.
+- `availableUSDC`, sequential `ticketCount`, and ticket records containing recipient, amount, application hash, and Pending/Paid/Cancelled status. Ticket status prevents duplicate payment; no separate paid-ID mapping is needed.
 - Recommended per-token aggregate pending balances for reconciliation and invariant testing.
 
 Amounts use integer base units. Normalize decimal values explicitly in pricing logic; never assume every input token has USDC's decimals. Use reviewed token-transfer helpers, safe allowance handling, and reentrancy protection. Exclude fee-on-transfer and rebasing tokens unless explicitly designed and tested for them. [Source: pp. 4-7, 9-11]
@@ -78,8 +78,10 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 | `executeSwap(...)` | External self-only helper under the outer reentrancy guard; validate and execute a constrained swap atomically |
 | `beginRepair(...)` | Safe only; pause conversions using the affected integration |
 | `completeRepair(...)` | Safe only; install reviewed compatible configuration and close repair mode atomically before resuming |
-| `payGrant(grantId, address recipient, uint256 amount)` | Safe only; pay once per grant ID from settled USDC |
-| Read interfaces | Expose contribution state, allowlist, safeguards, repair state, available funding, and paid IDs without unbounded scans |
+| `createTicket(recipient, amount, applicationHash)` | Safe only; validate nonzero/non-treasury recipient, positive USDC amount, and nonzero application hash; store immutable Pending ticket and emit `TicketCreated`; reserve no funds |
+| `payGrant(ticketId)` | Safe only; require an existing Pending ticket and sufficient accounted/actual USDC; pay its stored details once and emit `GrantPaid` |
+| `cancelTicket(ticketId)` | Safe only; permanently cancel an existing Pending ticket and emit `TicketCancelled`; preserve all balances |
+| Read interfaces | Expose contribution state, allowlist, safeguards, repair state, available funding, and ticket state without unbounded scans |
 
 Finalize the exact conversion payload, grant ID type, and configuration structs after choosing supported exchange interfaces. Do not expose arbitrary external calls or arbitrary router commands. ETH uses dedicated payable intake; plain ETH transfers are rejected. [Source: pp. 3, 6-7, 10-11]
 
@@ -115,7 +117,7 @@ Authorize only the selected input, execute the constrained swap, clear residual 
 
 ### Grant payments
 
-`payGrant` must require the fixed Safe caller, a positive amount, a nonzero recipient distinct from the treasury, an unpaid grant ID, sufficient `availableUSDC`, and sufficient actual USDC balance. Mark paid and reduce available funding before safe token transfer; a transfer failure must revert those changes. Emit `GrantPaid(grantId, recipient, amount)` only on success. USDC payments use the exact approved amount. [Source: pp. 9-10]
+`createTicket` validates and stores an immutable recipient, positive USDC amount, and nonzero application hash under a sequential ID. Creation does not reserve funds, so pending tickets may exceed available funding. `payGrant(ticketId)` requires the fixed Safe caller, an existing Pending ticket, sufficient `availableUSDC`, and sufficient actual USDC balance. It marks the ticket Paid and reduces funding before safely transferring the stored amount; transfer failure reverts all changes. Emit `GrantPaid(ticketId, recipient, amount)` only on success. `cancelTicket(ticketId)` permanently cancels only Pending tickets and preserves funding. All three entry points are reentrancy guarded. Application validity/uniqueness remain offchain, and the hash is a reference rather than proof. This approved extension replaces the PDF's offchain grant-ID payment design.
 
 Direct token transfers create neither official contribution records nor retry entries. Unsolicited USDC does not increase `availableUSDC`. Do not introduce a sweep or recovery policy without a separate design decision. Conversion approvals must never authorize spending accumulated USDC. [Source: pp. 2, 8-9]
 
@@ -135,7 +137,7 @@ Acceptance: no unresolved exchange or reference mechanism is represented as a wo
 ### Step 2: Prepare the Foundry implementation
 
 - [ ] Select and pin compatible Solidity and reviewed library versions, including token-transfer and reentrancy helpers.
-- [ ] Evolve the existing treasury stub into the agreed structure without retaining deployer privileges or onchain ticket creation.
+- [ ] Evolve the existing treasury stub into the agreed structure without retaining deployer privileges; implement onchain tickets only as explicitly approved in the updated ticket design.
 - [ ] Add mocks for tokens, exchange behavior, reference sources, and the Safe caller.
 - [ ] Add constructor validation and read interfaces.
 
@@ -185,16 +187,16 @@ Acceptance: failures preserve balances; cooldown is enforced; one blocked contri
 
 ### Step 7: Implement Safe-authorized grant payment
 
-- [ ] Add paid-ID tracking and exact USDC payment with the checks in Section 4.
-- [ ] Apply checks-effects-interactions and reentrancy protection as appropriate.
-- [ ] Emit the agreed `GrantPaid` event after successful payment.
+- [x] Add Safe-only ticket creation/cancellation and ticket-state duplicate protection, with exact USDC payment and the checks in Section 4.
+- [x] Apply checks-effects-interactions and reentrancy protection as appropriate.
+- [x] Emit `TicketCreated`, `TicketCancelled`, and `GrantPaid` for successful lifecycle transitions.
 
 Acceptance: tests cover unauthorized callers, duplicate IDs, zero amount, zero/self recipient, insufficient accounted/actual funds, exact payment, failed token transfers, and successful retry after a reverted payment.
 
 ### Step 8: Integrate portals, indexing, and monitoring
 
 - [ ] Members Portal: mainnet connection, token approval, contribution call, confirmed transaction/ID linkage, and receipts showing actual proceeds and partial settlement.
-- [ ] Governance Portal: mainnet recipient-control/usability screening and tickets showing the exact grant ID, recipient, amount, network, and treasury call.
+- [ ] Governance Portal: mainnet recipient-control/usability screening and tickets showing the existing onchain ticket ID, immutable recipient/amount, application hash, network, and exact treasury call.
 - [ ] Safe workflow: collect signatures and execute the approved transaction when the threshold is reached; handle wallet confirmation, gas, failed execution, and nonce/retry behavior.
 - [ ] Mark grants paid only after successful execution and `GrantPaid`, never from signatures alone.
 - [ ] Index confirmed events and receipts with replay/deduplication and chain-reorganization handling (recommended integration detail).
@@ -235,9 +237,9 @@ For the supported non-rebasing, non-transfer-tax asset model:
 4. Aggregate pending accounting for each non-USDC token never exceeds the treasury's actual balance of that token.
 5. A complete contribution has zero remaining input; direct official USDC contributions are complete immediately.
 6. Failed inner swaps change no asset balances or settlement accounting; only outer failure/retry metadata may persist.
-7. A paid grant ID cannot produce another successful payment, and failed payments consume neither ID nor available funding.
+7. A Paid or Cancelled ticket cannot produce another successful payment. Failed payments leave the ticket Pending and preserve available funding. Ticket creation/cancellation does not reserve or change available funds.
 8. External exchange allowances are bounded to the active portion and zero after the completed attempt; no exchange allowance permits spending settled USDC.
 9. Only the fixed Safe can change privileged configuration or authorize grants; only the treasury can invoke its swap helper.
 10. Removal, retry delay, and repair preserve pending ownership/accounting and cannot weaken safeguards.
 
-Recommended implementation checks: `forge fmt --check`, `forge build`, and `forge test`, plus documented fork tests using the configured RPC. Intake tests are in `test/FoundationGrantTreasury.t.sol`, conversion tests in `test/AssetConversion.t.sol`, and optional real-contract fork coverage in `test/AssetConversionFork.t.sol`. Grant payments remain unimplemented. The treasury is not audited or ready for mainnet.
+Recommended implementation checks: `forge fmt --check`, `forge build`, and `forge test`, plus documented fork tests using the configured RPC. Intake tests are in `test/FoundationGrantTreasury.t.sol`, conversion tests in `test/AssetConversion.t.sol`, and optional real-contract fork coverage in `test/AssetConversionFork.t.sol`. Ticket lifecycle tests are in `test/GrantTickets.t.sol`; defensive library tests are in `test/AssetConversionDefenses.t.sol`. CI requires 100% measured production line, statement, branch, and function coverage. The treasury is not audited or ready for mainnet.

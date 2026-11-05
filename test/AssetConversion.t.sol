@@ -738,6 +738,24 @@ contract AssetConversionTest is Test {
         _rejectLimits(invalidLimits);
     }
 
+    function test_TicketPaymentUsesSettledConversionProceedsAndPreservesPendingInput() public {
+        address recipient = makeAddr("grant recipient");
+        vm.prank(safe);
+        uint256 ticketId = treasury.createTicket(recipient, 396, keccak256("screened application"));
+        assertEq(treasury.availableUSDC(), 0);
+        assertTrue(_attempt(400));
+        vm.prank(safe);
+        treasury.payGrant(ticketId);
+        assertEq(usdc.balanceOf(recipient), 396);
+        assertEq(usdc.balanceOf(address(treasury)), 0);
+        assertEq(treasury.availableUSDC(), 0);
+        assertEq(treasury.pendingBalances(address(token)), 600);
+        assertEq(token.balanceOf(address(treasury)), 600);
+        _assertRecord(600, 396, FoundationGrantTreasury.Status.Pending);
+        (,,, FoundationGrantTreasury.TicketStatus status) = treasury.tickets(ticketId);
+        assertEq(uint256(status), uint256(FoundationGrantTreasury.TicketStatus.Paid));
+    }
+
     function _rejectLimits(AssetConversion.Safeguards memory s) internal {
         vm.prank(safe);
         vm.expectRevert(AssetConversion.InvalidConfiguration.selector);
