@@ -9,11 +9,11 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 - For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}()`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded as pending under the WETH asset address, and emits the same `ContributionReceived` event.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
 
-Direct Uniswap V3 conversion to USDC is implemented through the imported internal `AssetConversion` library, with partial settlement, market safeguards, bounded allowances, and failed-attempt cooldowns. Conversion starts paused and requires Foundation Safe configuration. See [CONVERSION.md](CONVERSION.md) for setup, supported interfaces, and test commands.
+Direct Uniswap V3 conversion to USDC is implemented through the imported internal `AssetConversion` library, with partial settlement, market safeguards, bounded allowances, and failed-attempt cooldowns. Conversion starts paused and requires Foundation Safe configuration. See [CONVERSION.md](docs/CONVERSION.md) for setup, supported interfaces, and test commands.
 
-Onchain tickets are implemented with Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable payment details and do not reserve funds. See [TICKETS.md](TICKETS.md) for lifecycle, events, and the 100% production coverage check.
+Onchain tickets are implemented with Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable payment details and do not reserve funds. See [TICKETS.md](docs/TICKETS.md) for lifecycle, events, and the 100% production coverage check.
 
-Multi-hop routing, offchain automation, and the full repair workflow are still pending. See [SPEC.md](SPEC.md) for the full implementation plan. The vendored OpenZeppelin dependency subset and provenance are documented in `lib/openzeppelin-contracts/README.md`.
+Multi-hop routing, offchain automation, and the full repair workflow are still pending. See [SPEC.md](docs/SPEC.md) for the full implementation plan. The vendored OpenZeppelin dependency subset and provenance are documented in `lib/openzeppelin-contracts/README.md`.
 
 Run intake tests with `forge test --offline -vv` when all compiler dependencies are already cached.
 
@@ -66,7 +66,7 @@ $ anvil
 
 ### Deploy
 
-A treasury deployment script will be added during implementation. See [SPEC.md](SPEC.md) for the implementation plan.
+A treasury deployment script will be added during implementation. See [SPEC.md](docs/SPEC.md) for the implementation plan.
 
 ### Cast
 
