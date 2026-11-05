@@ -49,6 +49,10 @@ library AssetConversion {
     error InvalidQuote();
     error InvalidSettlement();
 
+    /// @notice Checks that shared conversion limits fall within supported ranges.
+    /// @dev Reverts with InvalidConfiguration for percentage limits at or above 1e18, zero required
+    /// limits, or execution gas outside 100,000 to 5,000,000. Zero percentage tolerances are allowed.
+    /// @param _safeguards Limits to validate; percentages use 1e18 = 100%.
     function validateSafeguards(Safeguards memory _safeguards) internal pure {
         if (
             _safeguards.slippage >= BPS || _safeguards.maxPriceImpact >= BPS || _safeguards.maxDeviation >= BPS
@@ -58,6 +62,10 @@ library AssetConversion {
         ) revert InvalidConfiguration();
     }
 
+    /// @notice Checks endpoint code presence and router/quoter factory consistency.
+    /// @dev Reverts for invalid configuration or incompatible endpoint calls. Matching factory getters
+    /// do not prove authenticity; the Foundation must separately review endpoint identities and code.
+    /// @param _integration Original V3 SwapRouter, QuoterV2, and factory endpoints to validate.
     function validateIntegration(Integration memory _integration) internal view {
         if (
             _integration.router.code.length == 0 || _integration.quoter.code.length == 0
@@ -69,6 +77,12 @@ library AssetConversion {
         }
     }
 
+    /// @notice Validates a direct input-token/USDC pool against the configured factory.
+    /// @dev Checks sorted pool tokens and factory lookup for its fee. Does not check pool approval,
+    /// contribution eligibility, amount, deadline, or market safeguards; those are caller responsibilities.
+    /// @param _integration Integration whose factory must recognize the pool.
+    /// @param _request Request containing the input asset, USDC address, and selected pool.
+    /// @return fee Validated pool fee in Uniswap's native fee units, not the 1e18 safeguard scale.
     function validateRoute(Integration memory _integration, Request memory _request)
         internal
         view
@@ -92,6 +106,15 @@ library AssetConversion {
         }
     }
 
+    /// @notice Performs a constrained exact-input swap and verifies actual token settlement.
+    /// @dev Runs in the treasury context. The caller must enforce contribution eligibility, pool
+    /// approval, bounded input, and reentrancy protection. Approves only the portion, clears approval,
+    /// and requires exact input spend plus measured USDC proceeds matching the router report and minimum.
+    /// Any failure reverts the complete library execution, including token movements and approvals.
+    /// @param _integration Reviewed exchange endpoints used to quote and execute the swap.
+    /// @param _safeguards Shared limits, with percentage values scaled to 1e18 = 100%.
+    /// @param _request Input token, USDC output, direct pool, input portion, and execution deadline.
+    /// @return proceeds Actual USDC balance increase in base units, excluding pre-existing USDC.
     function execute(Integration memory _integration, Safeguards memory _safeguards, Request memory _request)
         internal
         returns (uint256 proceeds)
@@ -130,6 +153,14 @@ library AssetConversion {
         if (proceeds < minOut || proceeds != reported) revert InvalidSettlement();
     }
 
+    /// @dev Validates market conditions and computes the strictest acceptable output floor.
+    /// Checks active/harmonic liquidity, spot and quote deviation from pool TWAP, and fee-inclusive
+    /// price impact. QuoterV2 is called onchain and may consume substantial gas; no service quote is trusted.
+    /// @param _integration Integration providing the configured QuoterV2 endpoint.
+    /// @param _safeguards Shared percentage, oracle-window, and liquidity limits.
+    /// @param _request Direct conversion request whose portion is being priced.
+    /// @param _fee Validated V3 pool fee in Uniswap fee units.
+    /// @return minOut Maximum of quote-slippage, spot-impact, and TWAP-deviation floors in USDC base units.
     function _minimumOutput(
         Integration memory _integration,
         Safeguards memory _safeguards,
@@ -171,6 +202,13 @@ library AssetConversion {
         if (minOut == 0) revert InvalidQuote();
     }
 
+    /// @dev Calculates the pool TWAP reference sqrt price over the configured lookback.
+    /// Requires observations spanning the window and sufficient harmonic mean liquidity. Handles
+    /// cumulative wraparound and rounds negative mean ticks toward negative infinity. This is the pool's
+    /// own reference, not an external USD oracle; unsuitable pools must be excluded by configuration.
+    /// @param _pool V3 pool whose observations supply the price and liquidity history.
+    /// @param _safeguards TWAP lookback in seconds and minimum liquidity in V3 liquidity units.
+    /// @return TWAP-derived sqrt price encoded as Q64.96.
     function _reference(IV3Pool _pool, Safeguards memory _safeguards) private view returns (uint160) {
         uint32[] memory windows = new uint32[](2);
         windows[0] = _safeguards.twapWindow;
@@ -195,13 +233,23 @@ library AssetConversion {
         return TickMath.getSqrtPriceAtTick(int24(mean));
     }
 
+    /// @dev Reverts with ReferenceDeviation if absolute output deviation exceeds the allowed fraction.
+    /// @param _outputAmount Observed or quoted output amount in output-token base units.
+    /// @param _referenceOut Reference output for the same input portion, in the same base units.
+    /// @param _maxDeviation Maximum absolute deviation fraction, scaled to 1e18 = 100%.
     function _checkDeviation(uint256 _outputAmount, uint256 _referenceOut, uint256 _maxDeviation) private pure {
         uint256 difference =
             _outputAmount > _referenceOut ? _outputAmount - _referenceOut : _referenceOut - _outputAmount;
         if (difference > FullMath.mulDiv(_referenceOut, _maxDeviation, BPS)) revert ReferenceDeviation();
     }
 
-    /// @dev Address sorting determines quote direction. Handles both Q192 and Q128 ratios.
+    /// @notice Converts an input amount into an output quote at a supplied pool sqrt price.
+    /// @dev Uses full-precision multiplication and floors to output base units. Both tokens' decimals
+    /// are already represented by the pool price, so no additional decimal normalization is applied.
+    /// @param _sqrtPriceX96 Nonzero pool sqrt price encoded as Q64.96.
+    /// @param _inputAmount Input amount in the input token's base units.
+    /// @param _zeroForOne True when input is sorted token0 and output token1; false for the reverse.
+    /// @return Output amount in output-token base units, rounded down.
     function quoteAtSqrt(uint160 _sqrtPriceX96, uint256 _inputAmount, bool _zeroForOne)
         internal
         pure
