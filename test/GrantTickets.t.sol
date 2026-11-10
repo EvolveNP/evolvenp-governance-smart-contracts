@@ -59,7 +59,9 @@ contract TicketUSDC {
         }
         balanceOf[msg.sender] -= _amount;
         balanceOf[_recipient] += _amount;
-        if (mode == Mode.NoReturn) assembly { return(0, 0) }
+        if (mode == Mode.NoReturn) {
+            assembly { return(0, 0) }
+        }
         return true;
     }
 }

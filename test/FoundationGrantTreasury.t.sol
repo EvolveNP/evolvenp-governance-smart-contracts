@@ -50,7 +50,9 @@ contract IntakeToken {
         allowance[from][msg.sender] -= amount;
         balanceOf[from] -= amount;
         balanceOf[to] += mode == Mode.Tax ? amount - 1 : amount;
-        if (mode == Mode.NoReturn) assembly { return(0, 0) }
+        if (mode == Mode.NoReturn) {
+            assembly { return(0, 0) }
+        }
         return true;
     }
 }

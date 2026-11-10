@@ -143,7 +143,9 @@ contract ConversionRouter {
 
     function exactInputSingle(IV3Router.ExactInputSingleParams calldata p) external payable returns (uint256 out) {
         require(mode != Mode.RevertSwap, "swap failed");
-        if (mode == Mode.BurnGas) while (true) {}
+        if (mode == Mode.BurnGas) {
+            while (true) {}
+        }
         if (mode == Mode.Reenter) {
             FoundationGrantTreasury(msg.sender).attemptConversion(1, address(0), 1, block.timestamp);
         }
