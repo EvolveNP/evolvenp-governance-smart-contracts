@@ -107,7 +107,7 @@ contract ConversionQuoter {
     {
         require(!broken, "quote failed");
         require(p.sqrtPriceLimitX96 == 0 && p.fee == 3000, "quote params");
-        return (fixedQuote == 0 ? p.amountIn * quoteRate / 1e18 : fixedQuote, 0, 0, 100000);
+        return (fixedQuote == 0 ? (p.amountIn * quoteRate) / 1e18 : fixedQuote, 0, 0, 100000);
     }
 }
 
@@ -155,7 +155,7 @@ contract ConversionRouter {
         usdcAllowanceSeen = IntakeToken(p.tokenOut).allowance(msg.sender, address(this)) != 0;
         uint256 spent = mode == Mode.UnderSpend ? p.amountIn - 1 : p.amountIn;
         require(IntakeToken(p.tokenIn).transferFrom(msg.sender, address(this), spent));
-        out = fixedOutput == 0 ? p.amountIn * 99 / 100 : fixedOutput;
+        out = fixedOutput == 0 ? (p.amountIn * 99) / 100 : fixedOutput;
         if (mode == Mode.LowOutput) out = 1;
         // Deliberately ignore minimum in this mock: the library must independently verify output.
         IntakeToken(p.tokenOut).mint(p.recipient, out);
@@ -257,10 +257,10 @@ contract AssetConversionTest is Test {
     function testFuzz_PartialAccounting(uint16 portion) public {
         uint256 amount = bound(portion, 100, 999);
         assertTrue(_attempt(amount));
-        _assertRecord(1000 - amount, amount * 99 / 100, FoundationGrantTreasury.Status.Pending);
+        _assertRecord(1000 - amount, (amount * 99) / 100, FoundationGrantTreasury.Status.Pending);
         assertEq(treasury.pendingBalances(address(token)), 1000 - amount);
         assertEq(token.balanceOf(address(treasury)), 1000 - amount);
-        assertEq(treasury.availableUSDC(), amount * 99 / 100);
+        assertEq(treasury.availableUSDC(), (amount * 99) / 100);
     }
 
     function test_FailureRetainsTokensAndPersistsCooldown() public {
@@ -594,7 +594,7 @@ contract AssetConversionTest is Test {
         pool.setDelta(int56(tick) * 1800);
         ConversionMathHarness math = new ConversionMathHarness();
         uint256 referenceOut = math.quote(TickMath.getSqrtPriceAtTick(tick), 1 ether, address(token) < address(usdc));
-        uint256 proceeds = referenceOut * 99 / 100;
+        uint256 proceeds = (referenceOut * 99) / 100;
         quoter.setFixedQuote(proceeds);
         router.setFixedOutput(proceeds);
         token.mint(donor, 1 ether);
