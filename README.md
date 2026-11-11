@@ -13,7 +13,7 @@ Routed conversion supports constrained 1inch Classic Swap and typed Uniswap V2/V
 
 Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
 
-The generic 1inch backend requires reviewed, code-pinned executors; it does not prove every opaque underlying hop follows an AMM-only policy. V4 supports bounded ERC-20 paths and reviewed/no hooks, not native-currency-zero paths or unrestricted commands. No contracts or workers are deployed by this repository change. Production configuration, live API credential checks, monitoring and independent security review remain necessary. The full repair registry is still pending. See [SPEC.md](docs/SPEC.md) for the implementation plan.
+The generic 1inch backend accepts quote-supplied executors and validates the outer swap parameters and settlement. The executor program and its underlying venues are opaque to the treasury. V4 supports bounded ERC-20 paths and reviewed/no hooks, not native-currency-zero paths or unrestricted commands. No contracts or workers are deployed by this repository change. Production configuration, live API credential checks, monitoring and independent security review remain necessary. The full repair registry is still pending. See [SPEC.md](docs/SPEC.md) for the implementation plan.
 
 Run Solidity tests with `forge test --offline -vv`. Install the pinned planner dependency using `npm ci --ignore-scripts`, then run `npm run test:routing`. Solidity production coverage is enforced at 100% for lines, statements, branches and functions.
 

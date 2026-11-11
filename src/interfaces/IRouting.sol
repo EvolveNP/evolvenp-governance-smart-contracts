@@ -12,7 +12,7 @@ interface IOneInchRouter {
         uint256 flags;
     }
     /// @notice Executes a full-fill aggregation swap using a reviewed executor program.
-    /// @param _executor Reviewed aggregation executor.
+    /// @param _executor Aggregation executor supplied in the swap calldata.
     /// @param _description Bound token, amount, receiver and minimum-return parameters.
     /// @param _data Executor-specific route program.
     /// @return returnAmount Output reported by the router.

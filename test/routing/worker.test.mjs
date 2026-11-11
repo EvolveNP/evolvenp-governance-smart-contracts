@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ZeroAddress } from 'ethers';
+import { Interface, ZeroAddress } from 'ethers';
 import { planContribution } from '../../script/routing/cli.mjs';
 import { BACKEND } from '../../script/routing/planner.mjs';
 
@@ -50,6 +50,32 @@ test('worker reduces unsafe portions with fresh quotes and bounded work',async()
   assert.deepEqual(quotes,[1000n,500n]);
   context.config.maxPortionChecks=1;
   assert.equal(await planContribution(1n,context),null);
+});
+
+test('worker selects a 1inch executor without a permission lookup', async () => {
+  const { context, contribution, simulations } = fixture();
+  context.apiKey = 'test-key';
+  context.config.oneInchProtocols = ['UNISWAP_V3'];
+  const executor = address(10);
+  const router = new Interface([
+    'function swap(address, (address,address,address,address,uint256,uint256,uint256), bytes)',
+  ]);
+  const data = router.encodeFunctionData('swap', [
+    executor,
+    [contribution.asset, await context.treasury.usdc(), executor, context.address, 1000n, 995n, 0n],
+    '0x',
+  ]);
+  context.fetcher = async url => ({
+    ok: true,
+    json: async () => url.includes('/quote?')
+      ? { dstAmount: '995', gas: '100000' }
+      : { tx: { to: context.integration.oneInchRouter, value: '0', data } },
+  });
+  const result = await planContribution(1n, context);
+  assert.equal(result.plan.primary.backend, BACKEND.ONE_INCH);
+  assert.equal(result.plan.primary.data, data);
+  assert.equal(result.plan.fallbackRoute.backend, BACKEND.V3);
+  assert.equal(simulations.length, 1);
 });
 
 test('unsupported 1inch calldata is dropped while independent native routing remains available',async()=>{

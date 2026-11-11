@@ -3,30 +3,21 @@ pragma solidity ^0.8.20;
 
 import {IOneInchRouter} from "../interfaces/IRouting.sol";
 
-/// @notice Restricts aggregation to generic full-fill swaps through code-pinned, governance-reviewed executors.
-/// @dev Executor programs remain opaque: executor trust replaces per-underlying-pool validation for this backend.
+/// @notice Restricts aggregation to generic full-fill swaps with a bound swap description.
+/// @dev Executor programs remain opaque: the treasury validates the outer swap and settlement.
 library OneInchConversion {
     error InvalidAggregationCall();
-    error UnapprovedExecutor();
 
-    /// @notice Decodes API calldata and rejects unsafe selectors, receivers, flags, amounts or executors.
+    /// @notice Decodes API calldata and rejects unsafe selectors, receivers, flags or amounts.
     /// @param _callData Raw generic swap calldata returned by the Classic Swap API.
-    /// @param _executors Approved executor runtime hashes.
     /// @param _asset Bound input token.
     /// @param _usdc Fixed output token.
     /// @param _amount Bound exact input portion.
     /// @param _minimum Independently enforced minimum output.
-    /// @return executor Validated executor address.
+    /// @return executor Executor address decoded from the API calldata.
     /// @return description Decoded, bound swap description.
-    /// @return program Opaque program executable only by the reviewed executor.
-    function validate(
-        bytes calldata _callData,
-        mapping(address => bytes32) storage _executors,
-        address _asset,
-        address _usdc,
-        uint256 _amount,
-        uint256 _minimum
-    )
+    /// @return program Opaque program supplied to the executor.
+    function validate(bytes calldata _callData, address _asset, address _usdc, uint256 _amount, uint256 _minimum)
         internal
         view
         returns (address executor, IOneInchRouter.SwapDescription memory description, bytes memory program)
@@ -35,8 +26,6 @@ library OneInchConversion {
             revert InvalidAggregationCall();
         }
         (executor, description, program) = abi.decode(_callData[4:], (address, IOneInchRouter.SwapDescription, bytes));
-        bytes32 approvedHash = _executors[executor];
-        if (approvedHash == bytes32(0) || executor.codehash != approvedHash) revert UnapprovedExecutor();
         if (
             description.srcToken != _asset || description.dstToken != _usdc || description.srcReceiver != executor
                 || description.dstReceiver != address(this) || description.amount != _amount || description.flags != 0

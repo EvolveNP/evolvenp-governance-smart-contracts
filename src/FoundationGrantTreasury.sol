@@ -244,8 +244,8 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         emit RoutingIntegrationUpdated(_integration);
     }
 
-    /// @notice Changes an intermediate-token, 1inch-executor, or V4-hook permission while paused.
-    /// @param _kind Permission class; executors and hooks are pinned to their current runtime code.
+    /// @notice Changes an intermediate-token or V4-hook permission while paused.
+    /// @param _kind Permission class; hooks are pinned to their current runtime code.
     /// @param _target Address whose permission changes.
     /// @param _allowed True to grant permission; false to revoke it.
     function setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed)
@@ -281,13 +281,13 @@ contract FoundationGrantTreasury is ReentrancyGuard {
 
     /// @notice Reads routing permissions for service discovery and deployment verification.
     /// @param _kind Permission class.
-    /// @param _target Token, executor or hook address.
-    /// @return Permission marker (one for an intermediate) or pinned executor/hook runtime hash; zero means disabled.
+    /// @param _target Token or hook address.
+    /// @return Permission marker (one for an intermediate) or pinned hook runtime hash; zero means disabled.
     function routingPermission(RoutedConversion.Permission _kind, address _target) external view returns (bytes32) {
         if (_kind == RoutedConversion.Permission.Intermediate) {
             return _routing.intermediates[_target] ? bytes32(uint256(1)) : bytes32(0);
         }
-        if (_kind == RoutedConversion.Permission.OneInchExecutor) return _routing.executors[_target];
+        if (_kind == RoutedConversion.Permission.Reserved) return bytes32(0);
         return _routing.hooks[_target];
     }
 

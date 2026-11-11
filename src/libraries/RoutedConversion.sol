@@ -31,7 +31,7 @@ library RoutedConversion {
     }
     enum Permission {
         Intermediate,
-        OneInchExecutor,
+        Reserved, // Preserves the V4Hook permission ID.
         V4Hook
     }
 
@@ -49,7 +49,6 @@ library RoutedConversion {
         Integration integration;
         mapping(address => bytes32) endpointHashes;
         mapping(address => bool) intermediates;
-        mapping(address => bytes32) executors;
         mapping(address => bytes32) hooks;
         mapping(address => PriceReference.Path) references;
     }
@@ -117,19 +116,19 @@ library RoutedConversion {
         _policy.integration = _integration;
     }
 
-    /// @notice Grants or revokes an intermediate-token, executor, or hook permission.
+    /// @notice Grants or revokes an intermediate-token or hook permission.
     /// @param _policy Treasury policy.
     /// @param _kind Permission class.
-    /// @param _target Token, executor, or hook address.
+    /// @param _target Token or hook address.
     /// @param _allowed Whether to allow it; revocation remains possible after code disappears.
     function setPermission(Policy storage _policy, Permission _kind, address _target, bool _allowed) public {
         if (_target == address(0) || (_allowed && _target.code.length == 0)) revert InvalidRoutingConfiguration();
         if (_kind == Permission.Intermediate) {
             _policy.intermediates[_target] = _allowed;
-        } else if (_kind == Permission.OneInchExecutor) {
-            _policy.executors[_target] = _allowed ? _target.codehash : bytes32(0);
-        } else {
+        } else if (_kind == Permission.V4Hook) {
             _policy.hooks[_target] = _allowed ? _target.codehash : bytes32(0);
+        } else {
+            revert InvalidRoutingConfiguration();
         }
     }
 
@@ -189,7 +188,7 @@ library RoutedConversion {
         if (_route.backend == Backend.None) revert UnsupportedBackend();
         if (_route.backend == Backend.OneInch) {
             _assertEndpoint(_policy, _policy.integration.oneInchRouter);
-            OneInchConversion.validate(_route.data, _policy.executors, _asset, _usdc, _amount, _minimum);
+            OneInchConversion.validate(_route.data, _asset, _usdc, _amount, _minimum);
         } else {
             _assertEndpoint(_policy, _policy.integration.universalRouter);
             if (_route.data.length > 8192) revert InvalidPath();
@@ -234,8 +233,8 @@ library RoutedConversion {
         if (proceeds < _minimum) revert InvalidRoutedSettlement();
     }
 
-    /// @dev Executes a full-fill, code-pinned aggregator call and checks router-reported settlement.
-    /// @param _policy Executor and endpoint policy.
+    /// @dev Executes a full-fill swap through the code-pinned aggregator router and checks router-reported settlement.
+    /// @param _policy Endpoint policy.
     /// @param _data Generic swap calldata.
     /// @param _request Input-bound amount and output.
     /// @param _minimum Common output floor.
@@ -247,9 +246,8 @@ library RoutedConversion {
         uint256 _minimum,
         uint256 _outputBefore
     ) private {
-        (address executor, IOneInchRouter.SwapDescription memory description, bytes memory program) = OneInchConversion.validate(
-            _data, _policy.executors, _request.asset, _request.usdc, _request.amountIn, _minimum
-        );
+        (address executor, IOneInchRouter.SwapDescription memory description, bytes memory program) =
+            OneInchConversion.validate(_data, _request.asset, _request.usdc, _request.amountIn, _minimum);
         address router = _policy.integration.oneInchRouter;
         IERC20(_request.asset).forceApprove(router, _request.amountIn);
         (uint256 reported, uint256 spent) = IOneInchRouter(router).swap(executor, description, program);

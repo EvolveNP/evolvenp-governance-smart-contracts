@@ -105,7 +105,6 @@ contract RoutedConversionForkTest is Test {
 
     function testFork_RealOneInchGenericSwapWithReviewedTestExecutor() public {
         ForkAggregationExecutor executor = new ForkAggregationExecutor();
-        treasury.setRoutingPermission(RoutedConversion.Permission.OneInchExecutor, address(executor), true);
         treasury.setConversionPaused(false);
         vm.deal(address(this), 1 ether);
         uint256 id = treasury.contributeETH{value: 0.01 ether}();

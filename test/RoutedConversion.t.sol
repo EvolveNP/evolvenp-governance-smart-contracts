@@ -306,7 +306,6 @@ contract RoutedConversionTest is Test {
         treasury.setSafeguards(limits);
         treasury.setConversionOperator(operator, true);
         treasury.setRoutingIntegration(integration);
-        treasury.setRoutingPermission(RoutedConversion.Permission.OneInchExecutor, address(executor), true);
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), true);
         treasury.setPriceReference(address(token), _reference());
         treasury.setConversionPaused(false);
@@ -318,7 +317,7 @@ contract RoutedConversionTest is Test {
         vm.stopPrank();
     }
 
-    function test_OneInchBetterThanReferenceSucceedsAndCreditsActualProceeds() public {
+    function test_OneInchSucceedsWithoutExecutorApprovalAndCreditsActualProceeds() public {
         usdc.mint(address(treasury), 5000);
         RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3);
         assertTrue(_attempt(plan));
@@ -537,19 +536,15 @@ contract RoutedConversionTest is Test {
             treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(bridge)), bytes32(uint256(1))
         );
         assertEq(treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(token)), bytes32(0));
-        assertEq(
-            treasury.routingPermission(RoutedConversion.Permission.OneInchExecutor, address(executor)),
-            address(executor).codehash
-        );
         assertEq(treasury.routingPermission(RoutedConversion.Permission.V4Hook, address(hook)), bytes32(0));
         vm.startPrank(safe);
         treasury.setConversionPaused(true);
         treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), true);
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), false);
-        treasury.setRoutingPermission(RoutedConversion.Permission.OneInchExecutor, address(executor), false);
         treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), false);
         vm.stopPrank();
-        assertEq(treasury.routingPermission(RoutedConversion.Permission.OneInchExecutor, address(executor)), bytes32(0));
+        assertEq(treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(bridge)), bytes32(0));
+        assertEq(treasury.routingPermission(RoutedConversion.Permission.V4Hook, address(hook)), bytes32(0));
     }
 
     function test_V3AndV2MultiHopAcrossFeeTiers() public {
@@ -631,14 +626,16 @@ contract RoutedConversionTest is Test {
         }
     }
 
-    function test_UnapprovedExecutorAndChangedEndpointRejected() public {
+    function test_ReservedPermissionCannotBeGranted() public {
         vm.startPrank(safe);
         treasury.setConversionPaused(true);
-        treasury.setRoutingPermission(RoutedConversion.Permission.OneInchExecutor, address(executor), false);
-        treasury.setConversionPaused(false);
+        vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Reserved, address(executor), true);
         vm.stopPrank();
-        vm.expectRevert(OneInchConversion.UnapprovedExecutor.selector);
-        _attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.None));
+        assertEq(treasury.routingPermission(RoutedConversion.Permission.Reserved, address(executor)), bytes32(0));
+    }
+
+    function test_ChangedEndpointRejected() public {
         vm.etch(address(universal), hex"60006000fd");
         vm.expectRevert(RoutedConversion.EndpointChanged.selector);
         _attempt(_plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None));

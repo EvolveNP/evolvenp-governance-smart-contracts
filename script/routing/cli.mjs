@@ -96,7 +96,6 @@ export async function planContribution(id, context) {
             disableEstimate: true }, apiKey, context.fetcher);
           aggregationRoute = validateAggregationResponse(response, { router: integration.oneInchRouter,
             asset: contribution.asset, usdc, treasury: context.address, amount, minimum: selected.minimum });
-          if (await treasury.routingPermission(1, aggregationRoute.executor) === '0x' + '00'.repeat(32)) throw new Error('Unapproved executor');
         } catch {
           const failedIndex = candidates.findIndex(candidate => candidate.backend === selected.primary.backend && candidate.data === selected.primary.data);
           candidates.splice(failedIndex, 1); continue;
