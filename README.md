@@ -37,6 +37,7 @@ https://book.getfoundry.sh/
 ### Build
 
 ```shell
+$ npm ci --ignore-scripts
 $ forge build
 ```
 
@@ -66,7 +67,7 @@ $ anvil
 
 ### Deploy
 
-A treasury deployment script will be added during implementation. See [SPEC.md](docs/SPEC.md) for the implementation plan.
+Deploy the linked implementation and initialize an OpenZeppelin ERC-1967 proxy in its constructor. Use the proxy address for contributions, approvals, routing and grant payments. The Foundation Safe is the only caller authorized to upgrade the proxy. See [Deployment and upgrades](docs/ROUTING.md#deployment-and-upgrades).
 
 ### Cast
 

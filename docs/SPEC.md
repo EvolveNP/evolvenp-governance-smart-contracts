@@ -14,7 +14,7 @@ Build one custom `FoundationGrantTreasury` application contract on Ethereum main
 4. Retains failed or blocked portions for later retry.
 5. Pays the exact USDC grant authorized by the Foundation board's Safe.
 
-Pending assets and settled USDC remain at the same treasury address. The expanded routed implementation retains one treasury application/custody address and adds a statically linked Solidity execution library to satisfy EIP-170. This approved implementation change supersedes the original one-custom-deployment target; the library address is fixed at compilation and has no upgrade setter. Safe, tokens, and supported exchange infrastructure are external dependencies. [Source: pp. 1-2, 10-11]
+Pending assets and settled USDC remain at the same treasury address. The OpenZeppelin ERC-1967 proxy provides one treasury application and custody address. Its UUPS implementation is statically linked to the execution library. Only the Foundation Safe can upgrade the proxy to a new implementation, including one linked to a different library. Safe, tokens, and supported exchange infrastructure are external dependencies. [Source: pp. 1-2, 10-11]
 
 The original PDF places payment tickets offchain. The user subsequently approved an extension: immutable payment tickets are registered onchain through the Foundation Safe, then separately paid or cancelled through Safe. Applications, applicant screening, contribution forms, signature collection, receipts, and outcome reporting remain offchain. Portal votes alone cannot authorize payments. The onchain ticket extension supersedes the original ticket design in PDF pp. 2 and 9-10.
 
@@ -72,6 +72,8 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 | --- | --- |
 | `contribute(address asset, uint256 amount)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise queue pending conversion |
 | `contributeETH()` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, and record pending input using the shared ID sequence/event |
+| `initialize(foundationAddress, usdc, weth)` | Called once by the proxy constructor; conversions start paused |
+| `upgradeToAndCall(newImplementation, data)` | Foundation only through the proxy; install a UUPS-compatible implementation and optionally run migration calldata atomically |
 | `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |
 | `setSafeguards(...)` | Safe only; update shared limits independently of token approval; validate parameter ranges |
 | `attemptRoutedConversion(plan)` | Foundation/operator only; validate a fixed reference, exact portion, bounded deadline and typed candidate payloads; execute primary then optional independent Uniswap fallback with one common minimum and one final settlement/failure |

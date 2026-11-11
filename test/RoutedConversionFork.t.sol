@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 
 import {Test} from "forge-std/Test.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
 import {IV3Router} from "../src/interfaces/IUniswapV3.sol";
@@ -42,7 +43,11 @@ contract RoutedConversionForkTest is Test {
         string memory rpc = vm.envOr("MAINNET_RPC_URL", string(""));
         vm.skip(bytes(rpc).length == 0);
         vm.createSelectFork(rpc, vm.envOr("MAINNET_FORK_BLOCK", uint256(26341493)));
-        treasury = new FoundationGrantTreasury(address(this), USDC, WETH);
+        ERC1967Proxy proxy = new ERC1967Proxy(
+            address(new FoundationGrantTreasury()),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (address(this), USDC, WETH))
+        );
+        treasury = FoundationGrantTreasury(address(proxy));
         treasury.setSafeguards(AssetConversion.Safeguards(1e16, 5e16, 1e17, 1800, 120, 3600, 4000000, 1));
         treasury.setRoutingIntegration(
             RoutedConversion.Integration(

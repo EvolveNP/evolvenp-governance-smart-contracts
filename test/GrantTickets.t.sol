@@ -3,9 +3,10 @@ pragma solidity ^0.8.20;
 
 import {Test} from "forge-std/Test.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {IntakeWETH} from "./FoundationGrantTreasury.t.sol";
 import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
-import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
+import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
 
 contract TicketUSDC {
     enum Mode {
@@ -96,7 +97,11 @@ contract GrantTicketsTest is Test {
         usdc = new TicketUSDC();
         weth = new IntakeWETH();
         safe = new TicketSafeCallback();
-        treasury = new FoundationGrantTreasury(address(safe), address(usdc), address(weth));
+        ERC1967Proxy proxy = new ERC1967Proxy(
+            address(new FoundationGrantTreasury()),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (address(safe), address(usdc), address(weth)))
+        );
+        treasury = FoundationGrantTreasury(address(proxy));
         vm.prank(address(safe));
         treasury.setAssetAllowed(address(usdc), true);
     }
@@ -356,7 +361,8 @@ contract GrantTicketsTest is Test {
             treasury.payGrant(id);
             assertFalse(safe.reentrySucceeded());
             assertEq(
-                safe.reentryResult(), abi.encodeWithSelector(ReentrancyGuard.ReentrancyGuardReentrantCall.selector)
+                safe.reentryResult(),
+                abi.encodeWithSelector(ReentrancyGuardUpgradeable.ReentrancyGuardReentrantCall.selector)
             );
             assertEq(uint256(safe.observedStatus()), uint256(FoundationGrantTreasury.TicketStatus.Paid));
             assertEq(safe.observedAvailable(), 10e6);

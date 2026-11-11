@@ -11,11 +11,29 @@
 
 Contribution intake, ticket payment, and contribution accounting remain at the treasury address. No deployment, live worker startup, API-key use, or mainnet transaction broadcast is performed by adding this code.
 
-## Deployment architecture and compatibility
+## Deployment and upgrades
 
-The expanded implementation cannot fit in one internally inlined application: the initial unlinked build exceeded EIP-170's 24,576-byte runtime limit. `RoutedConversion` therefore uses **statically linked public Solidity library functions**, while `PriceReference` and `OneInchConversion` are internal libraries. This explicitly extends the original single-deployment design. Deploy and review the linked library before linking/deploying the treasury. The compiled link address is immutable; neither operators nor governance can replace it in an existing treasury. Library functions execute against treasury storage through compiler-generated delegatecalls; the treasury still holds all funds and enforces authorization/reentrancy checks. There is no arbitrary delegatecall entry point or developer withdrawal role.
+The treasury uses OpenZeppelin UUPS behind OpenZeppelin’s `ERC1967Proxy`. The proxy constructor initializes the Foundation, USDC and WETH addresses in the deployment transaction. Conversions start paused. The implementation locks its own initializer.
 
-The optimized treasury runtime is 11,699 bytes and the linked library runtime is 18,323 bytes with Solidity 0.8.27, optimizer runs 200. Record the library address, code hash, treasury link references, compiler settings, endpoint addresses and network in the deployment manifest. A changed library requires a newly linked treasury deployment, not an operator configuration update.
+Install the pinned dependencies with `npm ci --ignore-scripts`. Deploy in this order using the same network and deployer options for each Foundry command.
+
+```sh
+forge create src/libraries/RoutedConversion.sol:RoutedConversion --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast
+
+forge create src/FoundationGrantTreasury.sol:FoundationGrantTreasury \
+  --libraries "src/libraries/RoutedConversion.sol:RoutedConversion:$ROUTED_CONVERSION" \
+  --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast
+
+INIT_DATA=$(cast calldata "initialize(address,address,address)" "$FOUNDATION_SAFE" "$USDC" "$WETH")
+
+forge create node_modules/@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol:ERC1967Proxy \
+  --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast \
+  --constructor-args "$IMPLEMENTATION" "$INIT_DATA"
+```
+
+Set `ROUTED_CONVERSION` and `IMPLEMENTATION` to the addresses returned by the first two commands. Record the proxy address, implementation address, linked library address and code hash, compiler settings, and network. Always pass the encoded initializer in the proxy constructor. Verify the proxy's Foundation and token getters before configuring routing. Use the proxy address for treasury calls, token approvals, 1inch swap requests and worker configuration. Balances and treasury state live at the proxy address.
+
+To upgrade, deploy a compatible UUPS implementation linked to the intended routing library. Compare the new storage layout against the deployed version, including nested structs such as `RoutedConversion.Policy`, and keep the Foundation authorization in the new implementation. Then have the Foundation Safe call `upgradeToAndCall(newImplementation, data)` on the proxy with zero ETH. Use `0x` for `data` when no migration is required. A new implementation can change treasury behavior, so the Safe must review its code and linked library before approving the upgrade. Existing standalone deployments require a separate migration.
 
 Every conversion enters through `attemptRoutedConversion`. A standalone Uniswap swap uses Uniswap as its primary backend and sets the fallback backend to `None`. Both candidates run through the self-only `executeRoutedSwap` helper.
 
@@ -89,7 +107,7 @@ API failures occur offchain: the service can select a native route directly. Inv
 
 ## Offchain planner and worker
 
-Install the pinned dependency with `npm ci --ignore-scripts` and build the Solidity artifacts. Copy `config/routing.example.json` to a deployment-specific file and supply the real treasury/operator addresses. The example is not deployment authorization or approved market configuration.
+Install the pinned dependencies with `npm ci --ignore-scripts` and build the Solidity artifacts. Copy `config/routing.example.json` to a deployment-specific file and supply the real treasury/operator addresses. The example is not deployment authorization or approved market configuration.
 
 Environment variables:
 

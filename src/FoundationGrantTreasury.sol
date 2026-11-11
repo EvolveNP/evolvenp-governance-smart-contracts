@@ -3,17 +3,18 @@ pragma solidity ^0.8.20;
 
 import {IERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
-import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {AssetConversion} from "./libraries/AssetConversion.sol";
 import {RoutedConversion} from "./libraries/RoutedConversion.sol";
 
-contract FoundationGrantTreasury is ReentrancyGuard {
+contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable {
     using SafeERC20 for IERC20;
 
-    address public immutable foundationAddress;
-    address public immutable usdc;
-    address public immutable weth;
+    address public foundationAddress;
+    address public usdc;
+    address public weth;
     uint256 public contributionCount;
     uint256 public availableUSDC;
     uint256 public ticketCount;
@@ -45,7 +46,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     event GrantPaid(uint256 indexed ticketId, address indexed recipient, uint256 amount);
 
     AssetConversion.Safeguards public safeguards;
-    bool public conversionPaused = true;
+    bool public conversionPaused;
     mapping(address => bool) public conversionOperators;
     mapping(uint256 => uint256) public failedAttempts;
     RoutedConversion.Policy private _routing;
@@ -112,20 +113,31 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         _;
     }
 
-    /// @notice Creates a treasury with fixed Foundation, USDC, and WETH addresses.
-    /// @dev Tokens must have deployed code and USDC must differ from WETH. Conversions start paused;
-    /// no assets, pools, or operators are enabled. The caller must verify the supplied contract identities.
-    /// @param foundationAddress_ Nonzero Foundation governance address intended to be the board Safe.
-    /// @param usdc_ Deployed USDC token used for settlement and available-funding accounting.
-    /// @param weth_ Deployed WETH token used to wrap native ETH contributions.
-    constructor(address foundationAddress_, address usdc_, address weth_) {
-        if (foundationAddress_ == address(0) || usdc_.code.length == 0 || weth_.code.length == 0 || weth_ == usdc_) {
+    /// @dev Locks the implementation. Proxy construction calls initialize atomically.
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @notice Initializes the proxy with its Foundation, USDC, and WETH addresses.
+    /// @dev Tokens must have deployed code and USDC must differ from WETH. Conversions start paused.
+    /// @param _foundationAddress Nonzero Foundation governance address intended to be the board Safe.
+    /// @param _usdc Deployed USDC token used for settlement and available-funding accounting.
+    /// @param _weth Deployed WETH token used to wrap native ETH contributions.
+    function initialize(address _foundationAddress, address _usdc, address _weth) external initializer {
+        if (_foundationAddress == address(0) || _usdc.code.length == 0 || _weth.code.length == 0 || _weth == _usdc) {
             revert InvalidAddress();
         }
-        foundationAddress = foundationAddress_;
-        usdc = usdc_;
-        weth = weth_;
+        __ReentrancyGuard_init();
+        __UUPSUpgradeable_init();
+        foundationAddress = _foundationAddress;
+        usdc = _usdc;
+        weth = _weth;
+        conversionPaused = true;
     }
+
+    /// @dev Authorizes UUPS upgrades only from the Foundation governance address.
+    function _authorizeUpgrade(address) internal view override onlyByFoundation {}
 
     /// @notice Receives an allowlisted ERC-20 contribution and records its contribution ID.
     /// @dev Requires prior token allowance and an exact balance increase. USDC settles immediately;

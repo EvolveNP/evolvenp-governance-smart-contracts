@@ -3,8 +3,12 @@ pragma solidity ^0.8.20;
 
 import {Test} from "forge-std/Test.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
-import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
+import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
 
 contract IntakeToken {
     mapping(address => uint256) public balanceOf;
@@ -81,8 +85,17 @@ contract IntakeWETH is IntakeToken {
     }
 }
 
+contract FoundationGrantTreasuryV2 is FoundationGrantTreasury {
+    uint256 public revision;
+
+    function initializeV2() external reinitializer(2) onlyByFoundation {
+        revision = 2;
+    }
+}
+
 contract FoundationGrantTreasuryTest is Test {
     FoundationGrantTreasury internal treasury;
+    FoundationGrantTreasury internal implementation;
     IntakeToken internal token;
     IntakeToken internal usdc;
     IntakeWETH internal weth;
@@ -99,7 +112,12 @@ contract FoundationGrantTreasuryTest is Test {
         token = new IntakeToken(18);
         usdc = new IntakeToken(6);
         weth = new IntakeWETH();
-        treasury = new FoundationGrantTreasury(foundation, address(usdc), address(weth));
+        implementation = new FoundationGrantTreasury();
+        ERC1967Proxy proxy = new ERC1967Proxy(
+            address(implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), address(weth)))
+        );
+        treasury = FoundationGrantTreasury(address(proxy));
         vm.startPrank(foundation);
         treasury.setAssetAllowed(address(token), true);
         treasury.setAssetAllowed(address(usdc), true);
@@ -110,6 +128,74 @@ contract FoundationGrantTreasuryTest is Test {
         token.approve(address(treasury), type(uint256).max);
         usdc.approve(address(treasury), type(uint256).max);
         vm.stopPrank();
+    }
+
+    function test_ProxyInitializationIsAtomicAndLocked() public {
+        assertEq(treasury.foundationAddress(), foundation);
+        assertEq(treasury.usdc(), address(usdc));
+        assertEq(treasury.weth(), address(weth));
+        assertTrue(treasury.conversionPaused());
+
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        treasury.initialize(member, address(usdc), address(weth));
+        vm.expectRevert(Initializable.InvalidInitialization.selector);
+        implementation.initialize(member, address(usdc), address(weth));
+    }
+
+    function test_OnlyFoundationCanUpgradeEvenWhenCallerIsConversionOperator() public {
+        FoundationGrantTreasuryV2 nextImplementation = new FoundationGrantTreasuryV2();
+
+        vm.prank(member);
+        vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
+        treasury.upgradeToAndCall(address(nextImplementation), "");
+
+        vm.prank(foundation);
+        treasury.setConversionOperator(member, true);
+        vm.prank(member);
+        vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
+        treasury.upgradeToAndCall(address(nextImplementation), "");
+
+        vm.prank(foundation);
+        vm.expectRevert(UUPSUpgradeable.UUPSUnauthorizedCallContext.selector);
+        implementation.upgradeToAndCall(address(nextImplementation), "");
+    }
+
+    function test_FoundationCannotUpgradeToIncompatibleImplementation() public {
+        vm.prank(foundation);
+        vm.expectRevert(abi.encodeWithSelector(ERC1967Utils.ERC1967InvalidImplementation.selector, address(token)));
+        treasury.upgradeToAndCall(address(token), "");
+        assertEq(treasury.foundationAddress(), foundation);
+    }
+
+    function test_FoundationUpgradePreservesBalancesAndTickets() public {
+        vm.startPrank(member);
+        treasury.contribute(address(usdc), 10e6);
+        uint256 pendingId = treasury.contribute(address(token), 1 ether);
+        vm.stopPrank();
+        vm.prank(foundation);
+        uint256 ticketId = treasury.createTicket(member, 2e6, keccak256("application"));
+
+        FoundationGrantTreasuryV2 nextImplementation = new FoundationGrantTreasuryV2();
+        vm.prank(foundation);
+        treasury.upgradeToAndCall(
+            address(nextImplementation), abi.encodeCall(FoundationGrantTreasuryV2.initializeV2, ())
+        );
+
+        FoundationGrantTreasuryV2 upgraded = FoundationGrantTreasuryV2(address(treasury));
+        assertEq(upgraded.revision(), 2);
+        assertEq(upgraded.foundationAddress(), foundation);
+        assertEq(upgraded.contributionCount(), 2);
+        assertEq(upgraded.availableUSDC(), 10e6);
+        assertEq(usdc.balanceOf(address(upgraded)), 10e6);
+        assertEq(upgraded.pendingBalances(address(token)), 1 ether);
+        (,,,,, uint256 remainingInput,,,) = upgraded.contributions(pendingId);
+        assertEq(remainingInput, 1 ether);
+        assertTrue(upgraded.assetAllowed(address(token)));
+        assertTrue(upgraded.conversionPaused());
+
+        vm.prank(foundation);
+        upgraded.payGrant(ticketId);
+        assertEq(upgraded.availableUSDC(), 8e6);
     }
 
     function test_ContributionRecordsPendingInputAndEvent() public {
@@ -231,13 +317,22 @@ contract FoundationGrantTreasuryTest is Test {
         vm.stopPrank();
     }
 
-    function test_ConstructorRejectsInvalidConfiguration() public {
+    function test_ProxyInitializationRejectsInvalidConfiguration() public {
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
-        new FoundationGrantTreasury(address(0), address(usdc), address(weth));
+        new ERC1967Proxy(
+            address(implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (address(0), address(usdc), address(weth)))
+        );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
-        new FoundationGrantTreasury(foundation, address(0), address(weth));
+        new ERC1967Proxy(
+            address(implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(0), address(weth)))
+        );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
-        new FoundationGrantTreasury(foundation, member, address(weth));
+        new ERC1967Proxy(
+            address(implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, member, address(weth)))
+        );
     }
 
     function test_InsufficientAllowanceRollsBack() public {
@@ -290,7 +385,7 @@ contract FoundationGrantTreasuryTest is Test {
 
     function test_ReentrantIntakeRejected() public {
         token.setMode(IntakeToken.Mode.Reenter);
-        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        vm.expectRevert(ReentrancyGuardUpgradeable.ReentrancyGuardReentrantCall.selector);
         vm.prank(member);
         treasury.contribute(address(token), 1);
         _assertNoContribution();
@@ -395,7 +490,7 @@ contract FoundationGrantTreasuryTest is Test {
     function test_ETHReentrancyRejected() public {
         _enableETH();
         weth.setDepositMode(IntakeWETH.DepositMode.ReenterETH);
-        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        vm.expectRevert(ReentrancyGuardUpgradeable.ReentrancyGuardReentrantCall.selector);
         vm.prank(member);
         treasury.contributeETH{value: 1 ether}();
         _assertNoETHContribution();
@@ -404,7 +499,7 @@ contract FoundationGrantTreasuryTest is Test {
     function test_ETHCannotReenterERC20Intake() public {
         _enableETH();
         weth.setDepositMode(IntakeWETH.DepositMode.ReenterERC20);
-        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        vm.expectRevert(ReentrancyGuardUpgradeable.ReentrancyGuardReentrantCall.selector);
         vm.prank(member);
         treasury.contributeETH{value: 1 ether}();
         _assertNoETHContribution();
@@ -469,13 +564,22 @@ contract FoundationGrantTreasuryTest is Test {
         assertEq(address(weth).balance, 1 ether);
     }
 
-    function test_ConstructorRejectsInvalidWETH() public {
+    function test_ProxyInitializationRejectsInvalidWETH() public {
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
-        new FoundationGrantTreasury(foundation, address(usdc), address(0));
+        new ERC1967Proxy(
+            address(implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), address(0)))
+        );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
-        new FoundationGrantTreasury(foundation, address(usdc), member);
+        new ERC1967Proxy(
+            address(implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), member))
+        );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
-        new FoundationGrantTreasury(foundation, address(usdc), address(usdc));
+        new ERC1967Proxy(
+            address(implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), address(usdc)))
+        );
     }
 
     function _enableETH() internal {

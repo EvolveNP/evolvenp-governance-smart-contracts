@@ -4,6 +4,7 @@ pragma solidity ^0.8.20;
 import {Test} from "forge-std/Test.sol";
 import {IV3Pool} from "../src/interfaces/IUniswapV3.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {PriceReference} from "../src/libraries/PriceReference.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
@@ -276,7 +277,11 @@ contract RoutedConversionTest is Test {
         usdc = new IntakeToken(6);
         bridge = new IntakeToken(18);
         weth = new IntakeWETH();
-        treasury = new FoundationGrantTreasury(safe, address(usdc), address(weth));
+        ERC1967Proxy proxy = new ERC1967Proxy(
+            address(new FoundationGrantTreasury()),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth)))
+        );
+        treasury = FoundationGrantTreasury(address(proxy));
         factory = new ConversionFactory();
         referencePool = new ConversionPool(address(token), address(usdc));
         factory.setPool(address(token), address(usdc), 3000, address(referencePool));
@@ -932,7 +937,11 @@ contract RoutedConversionTest is Test {
     }
 
     function test_CannotResumeWithoutRoutedEndpoints() public {
-        FoundationGrantTreasury fresh = new FoundationGrantTreasury(safe, address(usdc), address(weth));
+        ERC1967Proxy proxy = new ERC1967Proxy(
+            address(new FoundationGrantTreasury()),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth)))
+        );
+        FoundationGrantTreasury fresh = FoundationGrantTreasury(address(proxy));
         vm.startPrank(safe);
         fresh.setSafeguards(limits);
         vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
