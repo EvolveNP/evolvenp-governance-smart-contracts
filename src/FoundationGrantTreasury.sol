@@ -49,7 +49,6 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     AssetConversion.Safeguards public safeguards;
     bool public conversionPaused = true;
     mapping(address => bool) public conversionOperators;
-    mapping(address => bool) public conversionPools;
     mapping(uint256 => uint256) public failedAttempts;
     RoutedConversion.Policy private _routing;
 
@@ -66,10 +65,9 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     error OnlySelf();
     error InsufficientExecutionGas();
 
-    event ConversionIntegrationUpdated(address indexed router, address indexed quoter, address indexed factory);
+    event ConversionIntegrationUpdated(address indexed quoter, address indexed factory);
     event SafeguardsUpdated(AssetConversion.Safeguards safeguards);
     event ConversionOperatorUpdated(address indexed operator, bool allowed);
-    event ConversionPoolUpdated(address indexed pool, bool allowed);
     event ConversionPauseUpdated(bool paused);
     event ContributionConverted(
         uint256 indexed contributionId,
@@ -207,15 +205,15 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         emit AssetAllowlistUpdated(token, allowed);
     }
 
-    /// @notice Configures compatible V3 router, QuoterV2, and factory endpoints.
+    /// @notice Configures the V3 QuoterV2 and reference factory.
     /// @dev Foundation only and requires conversions to be paused. Endpoints must have code and the
-    /// router/quoter must report the configured factory. Pool approvals persist; this does not unpause.
-    /// @param integration Reviewed original V3 SwapRouter, QuoterV2, and factory configuration.
+    /// quoter must report the configured factory.
+    /// @param integration Reviewed V3 QuoterV2 and factory configuration.
     function setConversionIntegration(AssetConversion.Integration calldata integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
         AssetConversion.validateIntegration(integration);
         conversionIntegration = integration;
-        emit ConversionIntegrationUpdated(integration.router, integration.quoter, integration.factory);
+        emit ConversionIntegrationUpdated(integration.quoter, integration.factory);
     }
 
     /// @notice Updates shared conversion limits after validating their ranges.
@@ -239,98 +237,24 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         emit ConversionOperatorUpdated(operator, allowed);
     }
 
-    /// @notice Enables or disables a direct input-token/USDC pool for conversion.
-    /// @dev Foundation only. Enabling verifies pool tokens and configured factory membership. Disabling
-    /// skips route validation, so an obsolete pool can be revoked; no funds or pending records are changed.
-    /// @param asset Input token expected in the pool; used for validation when enabling.
-    /// @param pool Pool address whose conversion approval is being changed.
-    /// @param allowed True to enable the validated pool; false to revoke it.
-    function setConversionPool(address asset, address pool, bool allowed) external onlyByFoundation {
-        if (allowed) {
-            AssetConversion.validateRoute(conversionIntegration, AssetConversion.Request(asset, usdc, pool, 0, 0));
-        }
-        conversionPools[pool] = allowed;
-        emit ConversionPoolUpdated(pool, allowed);
-    }
-
     /// @notice Pauses or resumes conversion attempts without stopping contributions.
     /// @dev Foundation only. Resuming requires configured integration endpoints and safeguards.
-    /// Pending contributions, accounting, pool approvals, and operator permissions are preserved.
+    /// Pending contributions, accounting, routing configuration, and operator permissions are preserved.
     /// @param paused True to stop conversions; false to resume configured conversions.
     function setConversionPaused(bool paused) external onlyByFoundation {
-        if (!paused && (conversionIntegration.router == address(0) || safeguards.twapWindow == 0)) {
+        if (
+            !paused
+                && (conversionIntegration.factory == address(0)
+                    || safeguards.twapWindow == 0
+                    || _routing.integration.universalRouter == address(0))
+        ) {
             revert ConversionUnavailable();
         }
         conversionPaused = paused;
         emit ConversionPauseUpdated(paused);
     }
 
-    /// @notice Attempts conversion of one portion of an existing pending contribution into USDC.
-    /// @dev Foundation or authorized operator only. Validates eligibility, pool, portion, deadline, and
-    /// outer gas budget before a guarded, gas-bounded self-call. A caught inner failure rolls back swaps
-    /// and approvals, records a cooldown, and returns false. Outer validation errors revert without a
-    /// new cooldown. Successful portions credit actual USDC and leave any remainder pending.
-    /// @param contributionId Existing pending contribution ID whose input will be spent.
-    /// @param pool Approved direct pool for the contribution's input token and fixed USDC.
-    /// @param amountIn Positive input portion, no greater than the contribution's remainingInput.
-    /// @param deadline Unix timestamp at or after execution time and within maxDeadlineDelay.
-    /// @return success True after settlement; false after a caught failure and recorded retry delay.
-    function attemptConversion(uint256 contributionId, address pool, uint256 amountIn, uint256 deadline)
-        external
-        nonReentrant
-        returns (bool success)
-    {
-        if (msg.sender != foundationAddress && !conversionOperators[msg.sender]) {
-            revert OnlyConversionOperator();
-        }
-        if (conversionPaused || _routing.integration.universalRouter != address(0)) revert ConversionUnavailable();
-        Contribution storage contribution = contributions[contributionId];
-        if (contribution.id == 0 || contribution.status != Status.Pending) revert InvalidContribution();
-        if (!assetAllowed[contribution.asset]) revert AssetNotAllowed(contribution.asset);
-        if (amountIn == 0 || amountIn > contribution.remainingInput) revert InvalidAmount();
-        if (block.timestamp < contribution.nextAttemptAt) revert ConversionNotEligible();
-        if (!conversionPools[pool]) revert AssetConversion.InvalidRoute();
-        AssetConversion.Request memory request =
-            AssetConversion.Request(contribution.asset, usdc, pool, amountIn, deadline);
-        AssetConversion.validateRoute(conversionIntegration, request);
-        if (deadline < block.timestamp || deadline - block.timestamp > safeguards.maxDeadlineDelay) {
-            revert AssetConversion.InvalidDeadline();
-        }
-        uint256 executionGas = safeguards.executionGasLimit;
-        // Cover EIP-150 forwarding and preserve gas for cooldown/event writes after an inner OOG.
-        if (gasleft() < executionGas + executionGas / 63 + 100_000) revert InsufficientExecutionGas();
-        try this.executeSwap{gas: executionGas}(request) returns (uint256 proceeds) {
-            contribution.remainingInput -= amountIn;
-            contribution.cumulativeUSDC += proceeds;
-            contribution.nextAttemptAt = contribution.remainingInput == 0 ? 0 : block.timestamp;
-            if (contribution.remainingInput == 0) contribution.status = Status.Converted;
-            pendingBalances[contribution.asset] -= amountIn;
-            availableUSDC += proceeds;
-            emit ContributionConverted(
-                contributionId, contribution.asset, amountIn, proceeds, contribution.remainingInput
-            );
-            return true;
-        } catch {
-            // Do not copy unbounded revert data from external integrations.
-            contribution.nextAttemptAt = block.timestamp + safeguards.retryDelay;
-            failedAttempts[contributionId]++;
-            emit ConversionFailed(contributionId, contribution.nextAttemptAt);
-            return false;
-        }
-    }
-
-    /// @notice Executes the atomic swap portion of a conversion attempt.
-    /// @dev Self-only helper called under attemptConversion's reentrancy guard. This function does not
-    /// update contribution accounting; reverting rolls back approvals and all inner swap effects.
-    /// @param request Input asset, fixed USDC, validated pool, input portion, and bounded deadline.
-    /// @return proceeds Actual increase in the treasury's USDC balance, in USDC base units.
-    function executeSwap(AssetConversion.Request calldata request) external returns (uint256 proceeds) {
-        if (msg.sender != address(this)) revert OnlySelf();
-        return AssetConversion.execute(conversionIntegration, safeguards, request);
-    }
-
     /// @notice Configures reviewed 1inch and Universal Router endpoints while conversions are paused.
-    /// @dev Enables routed mode and permanently disables the legacy single-pool entry point to avoid oracle-policy bypass.
     /// @param _integration Router, V2 factory, V4 state lens and V4 quoter addresses; runtime hashes are pinned.
     function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
@@ -411,7 +335,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
             revert AssetConversion.InvalidDeadline();
         }
         AssetConversion.Request memory request =
-            AssetConversion.Request(contribution.asset, usdc, address(0), _plan.amountIn, _plan.deadline);
+            AssetConversion.Request(contribution.asset, usdc, _plan.amountIn, _plan.deadline);
         uint256 minimum = RoutedConversion.minimumOutput(
             _routing, request, conversionIntegration.factory, safeguards, _plan.minimumUSDC
         );

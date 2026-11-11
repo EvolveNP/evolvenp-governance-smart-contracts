@@ -10,7 +10,7 @@ import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
 import {OneInchConversion} from "../src/libraries/OneInchConversion.sol";
 import {IOneInchRouter, IV4Routing} from "../src/interfaces/IRouting.sol";
 import {IntakeToken, IntakeWETH} from "./FoundationGrantTreasury.t.sol";
-import {ConversionFactory, ConversionPool, ConversionRouter, ConversionQuoter} from "./AssetConversion.t.sol";
+import {ConversionFactory, ConversionPool, ConversionQuoter} from "./ConversionMocks.sol";
 
 contract RoutingCode {}
 
@@ -281,7 +281,6 @@ contract RoutedConversionTest is Test {
         referencePool = new ConversionPool(address(token), address(usdc));
         factory.setPool(address(token), address(usdc), 3000, address(referencePool));
         quoter = new RoutingPathQuoter(address(factory));
-        ConversionRouter legacyRouter = new ConversionRouter(address(factory));
         RoutingCode manager = new RoutingCode();
         executor = new RoutingCode();
         hook = new RoutingCode();
@@ -299,9 +298,7 @@ contract RoutedConversionTest is Test {
         vm.startPrank(safe);
         treasury.setAssetAllowed(address(token), true);
         treasury.setAssetAllowed(address(usdc), true);
-        treasury.setConversionIntegration(
-            AssetConversion.Integration(address(legacyRouter), address(quoter), address(factory))
-        );
+        treasury.setConversionIntegration(AssetConversion.Integration(address(quoter), address(factory)));
         treasury.setSafeguards(limits);
         treasury.setConversionOperator(operator, true);
         treasury.setRoutingIntegration(integration);
@@ -330,8 +327,7 @@ contract RoutedConversionTest is Test {
         assertEq(usdc.allowance(address(treasury), address(oneInch)), 0);
     }
 
-    function test_V3DirectAcrossUnapprovedIndividualPool() public {
-        assertFalse(treasury.conversionPools(address(referencePool)));
+    function test_StandaloneV3RouteSucceeds() public {
         assertTrue(_attempt(_plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None)));
         _assertSettled(990);
         assertEq(universal.lastCommands(), hex"00");
@@ -442,12 +438,6 @@ contract RoutedConversionTest is Test {
         assertEq(treasury.failedAttempts(1), 0);
     }
 
-    function test_LegacyEntryCannotBypassConfiguredReference() public {
-        vm.prank(operator);
-        vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
-        treasury.attemptConversion(1, address(referencePool), 1000, block.timestamp);
-    }
-
     function test_PartialRoutedSettlementThenTicketPayment() public {
         RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
         plan.amountIn = 400;
@@ -465,7 +455,7 @@ contract RoutedConversionTest is Test {
 
     function test_RoutedHelperSelfOnly() public {
         AssetConversion.Request memory request =
-            AssetConversion.Request(address(token), address(usdc), address(0), 1000, block.timestamp);
+            AssetConversion.Request(address(token), address(usdc), 1000, block.timestamp);
         vm.expectRevert(FoundationGrantTreasury.OnlySelf.selector);
         treasury.executeRoutedSwap(_route(RoutedConversion.Backend.UniswapV3), request, 980);
     }
@@ -948,6 +938,48 @@ contract RoutedConversionTest is Test {
         returns (RoutedConversion.Plan memory)
     {
         return RoutedConversion.Plan(1, 1000, block.timestamp + 60, 980, _route(_primary), _route(_fallback));
+    }
+
+    function test_CannotResumeWithoutRoutedEndpoints() public {
+        FoundationGrantTreasury fresh = new FoundationGrantTreasury(safe, address(usdc), address(weth));
+        vm.startPrank(safe);
+        fresh.setConversionIntegration(AssetConversion.Integration(address(quoter), address(factory)));
+        fresh.setSafeguards(limits);
+        vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
+        fresh.setConversionPaused(false);
+        vm.stopPrank();
+    }
+
+    function test_V3ConfigurationRequiresPauseAndMatchingFactory() public {
+        vm.startPrank(safe);
+        AssetConversion.Integration memory endpoints = AssetConversion.Integration(address(quoter), address(factory));
+        vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
+        treasury.setConversionIntegration(endpoints);
+        treasury.setConversionPaused(true);
+        endpoints.factory = address(new ConversionFactory());
+        vm.expectRevert(AssetConversion.InvalidConfiguration.selector);
+        treasury.setConversionIntegration(endpoints);
+        vm.stopPrank();
+    }
+
+    function test_RejectsInvalidSafeguardsAndZeroOperator() public {
+        vm.startPrank(safe);
+        limits.slippage = 1e18;
+        vm.expectRevert(AssetConversion.InvalidConfiguration.selector);
+        treasury.setSafeguards(limits);
+        vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
+        treasury.setConversionOperator(address(0), true);
+        vm.stopPrank();
+    }
+
+    function testFuzz_RoutedPartialAccounting(uint256 portion) public {
+        portion = bound(portion, 100, 999);
+        RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
+        plan.amountIn = portion;
+        plan.minimumUSDC = portion * 98 / 100;
+        assertTrue(_attempt(plan));
+        assertEq(treasury.pendingBalances(address(token)), 1000 - portion);
+        assertEq(treasury.availableUSDC(), portion * 99 / 100);
     }
 
     function _attempt(RoutedConversion.Plan memory _planValue) internal returns (bool) {

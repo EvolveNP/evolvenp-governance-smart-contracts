@@ -46,9 +46,9 @@ export async function planContribution(id, context) {
   ]);
   if (paused || contribution.id === 0n || contribution.status !== 0n
       || contribution.nextAttemptAt > BigInt(block.timestamp) || !await treasury.assetAllowed(contribution.asset)) return null;
-  const legacy = await treasury.conversionIntegration();
+  const v3Integration = await treasury.conversionIntegration();
   const contractFactory = context.contractFactory ?? ((target, abi) => new Contract(target, abi, provider));
-  context.v3 = contractFactory(legacy.quoter, V3);
+  context.v3 = contractFactory(v3Integration.quoter, V3);
   context.v2 = contractFactory(integration.v2Factory, V2_FACTORY);
   context.v4 = contractFactory(integration.v4Quoter, V4_QUOTER);
   const usdc = await treasury.usdc(), weth = await treasury.weth();

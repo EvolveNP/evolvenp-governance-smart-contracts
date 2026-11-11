@@ -42,7 +42,7 @@ The source describes a proposed V1 architecture. This spec adopts its core behav
 | Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
 | Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
 | Native ETH | Implemented through `contributeETH()`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
-| Supported exchange interface | Legacy original V3 SwapRouter plus routed generic 1inch V6 and Universal Router 2.0.0 V2/V3/V4; bounded paths, intermediate/executor/hook policy and production endpoints need approval | Deployment and extended routing |
+| Supported exchange interface | Routed generic 1inch V6 and Universal Router 2.0.0 V2/V3/V4; bounded paths, intermediate/executor/hook policy and production endpoints need approval | Deployment and extended routing |
 | Price validation | Implemented governance-selected V3 reference paths independent of execution, current/harmonic liquidity, spot deviation, native venue quotes and measured settlement in base units; approve source suitability and limits. External USD feeds are not implemented | Production configuration |
 | Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
 | Retry policy | Implemented immediate partial-success eligibility and configurable cooldown after caught failure; approve production retry delay | Production configuration |
@@ -76,8 +76,7 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 | `setSafeguards(...)` | Safe only; update shared limits independently of token approval; validate parameter ranges |
 | `attemptRoutedConversion(plan)` | Foundation/operator only; validate a fixed reference, exact portion, bounded deadline and typed candidate payloads; execute primary then optional independent Uniswap fallback with one common minimum and one final settlement/failure |
 | `setRoutingIntegration` / `setRoutingPermission` / `setPriceReference` | Safe only and paused; configure code-pinned endpoints, execution policy and input-bound reference paths |
-| `attemptConversion(...)` | Guarded outer entry point; validate eligibility and untrusted candidate data; execute one bounded portion and persist retry metadata for caught execution failures |
-| `executeSwap(...)` | External self-only helper under the outer reentrancy guard; validate and execute a constrained swap atomically |
+| `executeRoutedSwap(...)` | External self-only helper under the outer reentrancy guard; validate and execute a constrained swap atomically |
 | `beginRepair(...)` | Safe only; pause conversions using the affected integration |
 | `completeRepair(...)` | Safe only; install reviewed compatible configuration and close repair mode atomically before resuming |
 | `createTicket(recipient, amount, applicationHash)` | Safe only; validate nonzero/non-treasury recipient, positive USDC amount, and nonzero application hash; store immutable Pending ticket and emit `TicketCreated`; reserve no funds |
@@ -244,4 +243,4 @@ For the supported non-rebasing, non-transfer-tax asset model:
 9. Only the fixed Safe can change privileged configuration or authorize grants; only the treasury can invoke its swap helper.
 10. Removal, retry delay, and repair preserve pending ownership/accounting and cannot weaken safeguards.
 
-Recommended implementation checks: `forge fmt --check`, `forge build`, and `forge test`, plus documented fork tests using the configured RPC. Intake tests are in `test/FoundationGrantTreasury.t.sol`, conversion tests in `test/AssetConversion.t.sol`, and optional real-contract fork coverage in `test/AssetConversionFork.t.sol`. Ticket lifecycle tests are in `test/GrantTickets.t.sol`; defensive library tests are in `test/AssetConversionDefenses.t.sol`. CI requires 100% measured production line, statement, branch, and function coverage. The treasury is not audited or ready for mainnet.
+Recommended implementation checks: `forge fmt --check`, `forge build`, and `forge test`, plus documented fork tests using the configured RPC. Intake tests are in `test/FoundationGrantTreasury.t.sol`, conversion tests in `test/RoutedConversion.t.sol`, and optional real-contract fork coverage in `test/RoutedConversionFork.t.sol`. Ticket lifecycle tests are in `test/GrantTickets.t.sol`; defensive library tests are in `test/AssetConversionDefenses.t.sol`. CI requires 100% measured production line, statement, branch, and function coverage. The treasury is not audited or ready for mainnet.

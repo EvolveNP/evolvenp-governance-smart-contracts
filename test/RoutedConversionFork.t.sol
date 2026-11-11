@@ -46,9 +46,7 @@ contract RoutedConversionForkTest is Test {
         treasury = new FoundationGrantTreasury(address(this), USDC, WETH);
         treasury.setConversionIntegration(
             AssetConversion.Integration(
-                0xE592427A0AEce92De3Edee1F18E0157C05861564,
-                0x61fFE014bA17989E743c5F6cB21bF9697530B21e,
-                0x1F98431c8aD98523631AE4a59f267346ea31F984
+                0x61fFE014bA17989E743c5F6cB21bF9697530B21e, 0x1F98431c8aD98523631AE4a59f267346ea31F984
             )
         );
         treasury.setSafeguards(AssetConversion.Safeguards(1e16, 5e16, 1e17, 1800, 120, 3600, 4000000, 1));
