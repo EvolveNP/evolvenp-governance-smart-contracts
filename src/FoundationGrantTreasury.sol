@@ -44,10 +44,17 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         TicketStatus status;
     }
 
+    struct TicketInput {
+        address recipient;
+        uint256 amount;
+        bytes32 applicationHash;
+    }
+
     mapping(uint256 => Ticket) public tickets;
 
     error InvalidRecipient();
     error InvalidApplicationHash();
+    error EmptyTicketBatch();
     error InvalidTicket();
     error TicketNotPending();
     error InsufficientAvailableUSDC();
@@ -451,6 +458,36 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         external
         onlyByFoundation
         nonReentrant
+        returns (uint256 ticketId)
+    {
+        return _createTicket(_recipient, _amount, _applicationHash);
+    }
+
+    /// @notice Registers multiple grant payment tickets in one transaction without reserving USDC.
+    /// @dev Foundation only. A failed entry reverts the whole batch. Each ticket emits TicketCreated.
+    /// @param _tickets Nonempty list of ticket details in creation order.
+    /// @return ticketIds Sequential IDs in the same order as the input.
+    function createTickets(TicketInput[] calldata _tickets)
+        external
+        onlyByFoundation
+        nonReentrant
+        returns (uint256[] memory ticketIds)
+    {
+        if (_tickets.length == 0) revert EmptyTicketBatch();
+        ticketIds = new uint256[](_tickets.length);
+        for (uint256 index; index < _tickets.length; ++index) {
+            TicketInput calldata input = _tickets[index];
+            ticketIds[index] = _createTicket(input.recipient, input.amount, input.applicationHash);
+        }
+    }
+
+    /// @dev Validates and records one pending ticket using the shared ticket ID sequence.
+    /// @param _recipient USDC recipient.
+    /// @param _amount Payment amount in USDC base units.
+    /// @param _applicationHash Hash linking the ticket to the application or award.
+    /// @return ticketId Newly allocated ticket ID.
+    function _createTicket(address _recipient, uint256 _amount, bytes32 _applicationHash)
+        private
         returns (uint256 ticketId)
     {
         if (_recipient == address(0) || _recipient == address(this)) revert InvalidRecipient();

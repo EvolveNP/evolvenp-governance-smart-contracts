@@ -11,7 +11,7 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 
 Routed conversion supports constrained 1inch Classic Swap and typed Uniswap V2/V3/V4 paths, automatically discovered V3 TWAP references, and gas-bounded Uniswap fallback. A statically linked `RoutedConversion` library keeps treasury and library bytecode within Ethereum's deployment limits. See [ROUTING.md](docs/ROUTING.md) for setup, executor/hook trust boundaries, supported ABI versions, and the read-only quote planner / opt-in worker.
 
-Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
+Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `createTickets(tickets)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
 
 The generic 1inch backend accepts quote-supplied executors and validates the outer swap parameters and settlement. The executor program and its underlying venues are opaque to the treasury. V4 supports bounded ERC-20 paths and reviewed/no hooks, not native-currency-zero paths or unrestricted commands. No contracts or workers are deployed by this repository change. Production configuration, live API credential checks, monitoring and independent security review remain necessary. The full repair registry is still pending. See [SPEC.md](docs/SPEC.md) for the implementation plan.
 

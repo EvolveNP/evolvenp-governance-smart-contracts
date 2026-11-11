@@ -82,6 +82,7 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 | `beginRepair(...)` | Safe only; pause conversions using the affected integration |
 | `completeRepair(...)` | Safe only; install reviewed compatible configuration and close repair mode atomically before resuming |
 | `createTicket(recipient, amount, applicationHash)` | Safe only; validate nonzero/non-treasury recipient, positive USDC amount, and nonzero application hash; store immutable Pending ticket and emit `TicketCreated`; reserve no funds |
+| `createTickets(TicketInput[])` | Safe only; atomically create a nonempty batch of pending tickets using the single-ticket rules; return IDs in input order |
 | `payGrant(ticketId)` | Safe only; require an existing Pending ticket and sufficient accounted/actual USDC; pay its stored details once and emit `GrantPaid` |
 | `cancelTicket(ticketId)` | Safe only; permanently cancel an existing Pending ticket and emit `TicketCancelled`; preserve all balances |
 | Read interfaces | Expose contribution state, allowlist, safeguards, repair state, available funding, and ticket state without unbounded scans |
@@ -120,7 +121,7 @@ Authorize only the selected input, execute the constrained swap, clear residual 
 
 ### Grant payments
 
-`createTicket` validates and stores an immutable recipient, positive USDC amount, and nonzero application hash under a sequential ID. Creation does not reserve funds, so pending tickets may exceed available funding. `payGrant(ticketId)` requires the fixed Safe caller, an existing Pending ticket, sufficient `availableUSDC`, and sufficient actual USDC balance. It marks the ticket Paid and reduces funding before safely transferring the stored amount; transfer failure reverts all changes. Emit `GrantPaid(ticketId, recipient, amount)` only on success. `cancelTicket(ticketId)` permanently cancels only Pending tickets and preserves funding. All three entry points are reentrancy guarded. Application validity/uniqueness remain offchain, and the hash is a reference rather than proof. This approved extension replaces the PDF's offchain grant-ID payment design.
+`createTicket` validates and stores an immutable recipient, positive USDC amount, and nonzero application hash under a sequential ID. Creation does not reserve funds, so pending tickets may exceed available funding. `payGrant(ticketId)` requires the fixed Safe caller, an existing Pending ticket, sufficient `availableUSDC`, and sufficient actual USDC balance. It marks the ticket Paid and reduces funding before safely transferring the stored amount; transfer failure reverts all changes. Emit `GrantPaid(ticketId, recipient, amount)` only on success. `cancelTicket(ticketId)` permanently cancels only Pending tickets and preserves funding. All ticket entry points are reentrancy guarded. Application validity/uniqueness remain offchain, and the hash is a reference rather than proof. This approved extension replaces the PDF's offchain grant-ID payment design.
 
 Direct token transfers create neither official contribution records nor retry entries. Unsolicited USDC does not increase `availableUSDC`. Do not introduce a sweep or recovery policy without a separate design decision. Conversion approvals must never authorize spending accumulated USDC. [Source: pp. 2, 8-9]
 
