@@ -1,117 +1,125 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
+import {AssetConversion} from "./AssetConversion.sol";
 import {IV3Pool, IV3Factory} from "../interfaces/IUniswapV3.sol";
 import {TickMath} from "../../lib/uniswap-math/TickMath.sol";
 import {FullMath} from "../../lib/uniswap-math/FullMath.sol";
 
-/// @notice Execution-independent V3 TWAP reference paths, selected by Foundation governance.
+/// @notice Discovers execution-independent TWAP references in the configured V3 factory.
 library PriceReference {
     uint256 internal constant SCALE = 1e18;
-    uint256 internal constant MAX_HOPS = 3;
 
-    struct Path {
-        address[] tokens;
-        uint24[] fees;
+    struct PoolPrice {
+        uint160 averageSqrt;
+        uint160 spotSqrt;
+        uint256 harmonicLiquidity;
     }
 
     error InvalidReference();
-    error InsufficientLiquidity();
     error ReferenceDeviation();
 
-    /// @notice Checks path endpoints, length, uniqueness, and factory membership without executing a swap.
-    /// @param _path Governance-selected reference path of at most three V3 pools.
-    /// @param _factory Canonical V3 factory used to resolve pools.
-    /// @param _asset Expected input token.
-    /// @param _usdc Fixed output token.
-    function validate(Path memory _path, address _factory, address _asset, address _usdc) internal view {
-        uint256 hops = _path.fees.length;
-        if (
-            hops == 0 || hops > MAX_HOPS || _path.tokens.length != hops + 1 || _path.tokens[0] != _asset
-                || _path.tokens[hops] != _usdc
-        ) revert InvalidReference();
-        for (uint256 index; index <= hops; ++index) {
-            if (_path.tokens[index].code.length == 0) revert InvalidReference();
-            for (uint256 previous; previous < index; ++previous) {
-                if (_path.tokens[index] == _path.tokens[previous]) revert InvalidReference();
-            }
-            if (
-                index < hops
-                    && IV3Factory(_factory).getPool(_path.tokens[index], _path.tokens[index + 1], _path.fees[index])
-                            .code.length == 0
-            ) {
-                revert InvalidReference();
-            }
-        }
-    }
-
-    /// @notice Quotes an input portion through the configured reference path and checks reference-market health.
-    /// @param _path Previously configured path; revalidated against the factory on every attempt.
-    /// @param _factory Canonical V3 factory.
-    /// @param _amount Input token base units to value.
-    /// @param _window Required lookback in seconds.
-    /// @param _minLiquidity Minimum current and historical liquidity per reference pool.
-    /// @param _maxDeviation Maximum spot/TWAP deviation, scaled to 1e18.
-    /// @return referenceOut USDC base units at the chained TWAP price.
+    /// @notice Values an input through a direct pool or through one approved intermediate.
+    /// @param _factory Configured canonical V3 factory.
+    /// @param _intermediates Bounded list of approved bridge tokens.
+    /// @param _asset Input token.
+    /// @param _usdc Settlement token.
+    /// @param _amount Input amount in base units.
+    /// @param _limits TWAP lookback, liquidity and deviation limits.
+    /// @return USDC reference value in base units.
     function quote(
-        Path memory _path,
         address _factory,
+        address[] storage _intermediates,
+        address _asset,
+        address _usdc,
         uint256 _amount,
-        uint32 _window,
-        uint128 _minLiquidity,
-        uint256 _maxDeviation
-    ) internal view returns (uint256 referenceOut) {
-        validate(
-            _path,
-            _factory,
-            _path.tokens.length == 0 ? address(0) : _path.tokens[0],
-            _path.tokens.length == 0 ? address(0) : _path.tokens[_path.tokens.length - 1]
-        );
-        referenceOut = _amount;
-        for (uint256 index; index < _path.fees.length; ++index) {
-            IV3Pool pool =
-                IV3Pool(IV3Factory(_factory).getPool(_path.tokens[index], _path.tokens[index + 1], _path.fees[index]));
-            (uint160 spotSqrt,,,,,, bool unlocked) = pool.slot0();
-            if (!unlocked) revert InvalidReference();
-            uint160 averageSqrt = sqrtPrice(pool, _window, _minLiquidity);
-            bool zeroForOne = _path.tokens[index] < _path.tokens[index + 1];
-            uint256 spotOut = quoteAtSqrt(spotSqrt, referenceOut, zeroForOne);
-            referenceOut = quoteAtSqrt(averageSqrt, referenceOut, zeroForOne);
-            uint256 difference = spotOut > referenceOut ? spotOut - referenceOut : referenceOut - spotOut;
-            if (referenceOut == 0 || difference > FullMath.mulDiv(referenceOut, _maxDeviation, SCALE)) {
-                revert ReferenceDeviation();
+        AssetConversion.Safeguards memory _limits
+    ) internal view returns (uint256) {
+        PoolPrice memory direct = _bestPool(_factory, _asset, _usdc, _limits.twapWindow, _limits.minLiquidity);
+        if (direct.averageSqrt != 0) return _checkedQuote(direct, _amount, _asset < _usdc, _limits.maxDeviation);
+
+        for (uint256 index; index < _intermediates.length; ++index) {
+            address intermediate = _intermediates[index];
+            if (intermediate == _asset || intermediate == _usdc || intermediate.code.length == 0) continue;
+            PoolPrice memory first = _bestPool(_factory, _asset, intermediate, _limits.twapWindow, _limits.minLiquidity);
+            if (first.averageSqrt == 0) continue;
+            PoolPrice memory second = _bestPool(_factory, intermediate, _usdc, _limits.twapWindow, _limits.minLiquidity);
+            if (second.averageSqrt == 0) continue;
+            uint256 intermediateOut = _checkedQuote(first, _amount, _asset < intermediate, _limits.maxDeviation);
+            return _checkedQuote(second, intermediateOut, intermediate < _usdc, _limits.maxDeviation);
+        }
+        revert InvalidReference();
+    }
+
+    /// @dev Selects the highest harmonic liquidity for the same pair, with ties favoring the lower fee tier.
+    function _bestPool(address _factory, address _input, address _output, uint32 _window, uint128 _minLiquidity)
+        private
+        view
+        returns (PoolPrice memory best)
+    {
+        uint24[4] memory fees = [uint24(100), 500, 3000, 10000];
+        for (uint256 index; index < fees.length; ++index) {
+            address pool = IV3Factory(_factory).getPool(_input, _output, fees[index]);
+            if (pool.code.length == 0) continue;
+            (uint160 spotSqrt,,,,,, bool unlocked) = IV3Pool(pool).slot0();
+            if (!unlocked || spotSqrt == 0) continue;
+            (uint160 averageSqrt, uint256 harmonicLiquidity) = sqrtPrice(IV3Pool(pool), _window, _minLiquidity);
+            if (harmonicLiquidity > best.harmonicLiquidity) {
+                best = PoolPrice(averageSqrt, spotSqrt, harmonicLiquidity);
             }
         }
     }
 
-    /// @notice Calculates a current-window TWAP sqrt price with current and harmonic liquidity checks.
+    /// @dev Checks spot deviation on the selected pool before using its TWAP to value a hop.
+    function _checkedQuote(PoolPrice memory _price, uint256 _amount, bool _zeroForOne, uint256 _maxDeviation)
+        private
+        pure
+        returns (uint256 referenceOut)
+    {
+        uint256 spotOut = quoteAtSqrt(_price.spotSqrt, _amount, _zeroForOne);
+        referenceOut = quoteAtSqrt(_price.averageSqrt, _amount, _zeroForOne);
+        uint256 difference = spotOut > referenceOut ? spotOut - referenceOut : referenceOut - spotOut;
+        if (referenceOut == 0 || difference > FullMath.mulDiv(referenceOut, _maxDeviation, SCALE)) {
+            revert ReferenceDeviation();
+        }
+    }
+
+    /// @notice Reads a pool TWAP and harmonic liquidity, returning zeros when liquidity or history is insufficient.
     /// @param _pool Canonical V3 reference pool.
-    /// @param _window Lookback in seconds; must be positive.
+    /// @param _window Lookback in seconds.
     /// @param _minLiquidity Minimum V3 liquidity units.
-    /// @return Average sqrt price in Q64.96.
-    function sqrtPrice(IV3Pool _pool, uint32 _window, uint128 _minLiquidity) internal view returns (uint160) {
+    /// @return averageSqrt Mean-tick sqrt price in Q64.96.
+    /// @return harmonicLiquidity Harmonic mean of active liquidity during the window.
+    function sqrtPrice(IV3Pool _pool, uint32 _window, uint128 _minLiquidity)
+        internal
+        view
+        returns (uint160 averageSqrt, uint256 harmonicLiquidity)
+    {
         if (_window == 0) revert InvalidReference();
-        if (_pool.liquidity() < _minLiquidity) revert InsufficientLiquidity();
+        if (_pool.liquidity() < _minLiquidity) return (0, 0);
         uint32[] memory windows = new uint32[](2);
         windows[0] = _window;
-        (int56[] memory ticks, uint160[] memory liquidityCumulatives) = _pool.observe(windows);
-        if (ticks.length != 2 || liquidityCumulatives.length != 2) revert InvalidReference();
-        int56 delta;
-        uint160 liquidityDelta;
-        unchecked {
-            delta = ticks[1] - ticks[0];
-            liquidityDelta = liquidityCumulatives[1] - liquidityCumulatives[0];
+        try _pool.observe(windows) returns (int56[] memory ticks, uint160[] memory liquidityCumulatives) {
+            if (ticks.length != 2 || liquidityCumulatives.length != 2) revert InvalidReference();
+            int56 delta;
+            uint160 liquidityDelta;
+            unchecked {
+                delta = ticks[1] - ticks[0];
+                liquidityDelta = liquidityCumulatives[1] - liquidityCumulatives[0];
+            }
+            if (liquidityDelta == 0) revert InvalidReference();
+            int56 window = int56(uint56(_window));
+            int56 mean = delta / window;
+            if (delta < 0 && delta % window != 0) --mean;
+            if (mean < -887272 || mean > 887272) revert InvalidReference();
+            harmonicLiquidity = uint192(_window) * type(uint160).max / (uint192(liquidityDelta) << 32);
+            if (harmonicLiquidity < _minLiquidity) return (0, 0);
+            // The tick bounds above are narrower than int24.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            averageSqrt = TickMath.getSqrtPriceAtTick(int24(mean));
+        } catch {
+            return (0, 0);
         }
-        if (liquidityDelta == 0) revert InvalidReference();
-        int56 window = int56(uint56(_window));
-        int56 mean = delta / window;
-        if (delta < 0 && delta % window != 0) --mean;
-        if (mean < -887272 || mean > 887272) revert InvalidReference();
-        uint256 meanLiquidity = uint192(_window) * type(uint160).max / (uint192(liquidityDelta) << 32);
-        if (meanLiquidity < _minLiquidity) revert InsufficientLiquidity();
-        // The tick bounds above are narrower than int24.
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return TickMath.getSqrtPriceAtTick(int24(mean));
     }
 
     /// @notice Converts raw token units at a pool sqrt price without assuming equal token decimals.

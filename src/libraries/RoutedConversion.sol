@@ -22,6 +22,9 @@ import {OneInchConversion} from "./OneInchConversion.sol";
 library RoutedConversion {
     using SafeERC20 for IERC20;
     uint256 internal constant SCALE = 1e18;
+
+    uint256 internal constant MAX_INTERMEDIATES = 4;
+
     enum Backend {
         None,
         OneInch,
@@ -48,9 +51,9 @@ library RoutedConversion {
     struct Policy {
         Integration integration;
         mapping(address => bytes32) endpointHashes;
-        mapping(address => bool) intermediates;
+        mapping(address => uint256) intermediateIndexes;
+        address[] intermediates;
         mapping(address => bytes32) hooks;
-        mapping(address => PriceReference.Path) references;
     }
 
     struct Path {
@@ -124,7 +127,18 @@ library RoutedConversion {
     function setPermission(Policy storage _policy, Permission _kind, address _target, bool _allowed) public {
         if (_target == address(0) || (_allowed && _target.code.length == 0)) revert InvalidRoutingConfiguration();
         if (_kind == Permission.Intermediate) {
-            _policy.intermediates[_target] = _allowed;
+            uint256 index = _policy.intermediateIndexes[_target];
+            if (_allowed && index == 0) {
+                if (_policy.intermediates.length == MAX_INTERMEDIATES) revert InvalidRoutingConfiguration();
+                _policy.intermediates.push(_target);
+                _policy.intermediateIndexes[_target] = _policy.intermediates.length;
+            } else if (!_allowed && index != 0) {
+                address last = _policy.intermediates[_policy.intermediates.length - 1];
+                _policy.intermediates[index - 1] = last;
+                _policy.intermediateIndexes[last] = index;
+                _policy.intermediates.pop();
+                delete _policy.intermediateIndexes[_target];
+            }
         } else if (_kind == Permission.V4Hook) {
             _policy.hooks[_target] = _allowed ? _target.codehash : bytes32(0);
         } else {
@@ -132,21 +146,8 @@ library RoutedConversion {
         }
     }
 
-    /// @notice Installs a Foundation-selected reference path after endpoint/factory validation.
-    /// @param _policy Treasury policy storage.
-    /// @param _asset Expected input token.
-    /// @param _usdc Fixed USDC output.
-    /// @param _path Bounded execution-independent reference path.
-    function setReference(Policy storage _policy, address _asset, address _usdc, PriceReference.Path calldata _path)
-        public
-    {
-        _assertEndpoint(_policy, _policy.integration.v3Factory);
-        PriceReference.validate(_path, _policy.integration.v3Factory, _asset, _usdc);
-        _policy.references[_asset] = _path;
-    }
-
     /// @notice Computes the common minimum independently of either execution candidate.
-    /// @param _policy Fixed reference configuration.
+    /// @param _policy V3 factory and approved intermediate tokens.
     /// @param _request Input token, fixed USDC, and exact portion.
     /// @param _limits Shared TWAP, liquidity, impact and deviation limits.
     /// @param _planMinimum Caller-specified minimum, which may only tighten oracle floors.
@@ -159,10 +160,8 @@ library RoutedConversion {
     ) public view returns (uint256 minimum) {
         address factory = _policy.integration.v3Factory;
         _assertEndpoint(_policy, factory);
-        PriceReference.Path memory path = _policy.references[_request.asset];
-        PriceReference.validate(path, factory, _request.asset, _request.usdc);
         uint256 referenceOut = PriceReference.quote(
-            path, factory, _request.amountIn, _limits.twapWindow, _limits.minLiquidity, _limits.maxDeviation
+            factory, _policy.intermediates, _request.asset, _request.usdc, _request.amountIn, _limits
         );
         minimum = referenceOut - FullMath.mulDiv(referenceOut, _limits.maxDeviation, SCALE);
         uint256 impactFloor = referenceOut - FullMath.mulDiv(referenceOut, _limits.maxPriceImpact, SCALE);
@@ -369,7 +368,7 @@ library RoutedConversion {
         }
         for (uint256 index; index < length; ++index) {
             address token = _path.tokens[index];
-            if (token.code.length == 0 || (index > 0 && index < hops && !_policy.intermediates[token])) {
+            if (token.code.length == 0 || (index > 0 && index < hops && _policy.intermediateIndexes[token] == 0)) {
                 revert InvalidPath();
             }
             for (uint256 previous; previous < index; ++previous) {

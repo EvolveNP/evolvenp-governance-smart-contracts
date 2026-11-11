@@ -236,7 +236,8 @@ contract RoutingDefenseHarness {
     RoutedConversion.Policy private policy;
 
     function checkReference(ConversionPool _pool, uint32 _window, uint128 _minimum) external view returns (uint160) {
-        return PriceReference.sqrtPrice(IV3Pool(address(_pool)), _window, _minimum);
+        (uint160 price,) = PriceReference.sqrtPrice(IV3Pool(address(_pool)), _window, _minimum);
+        return price;
     }
 
     function invalidPortion(RoutedConversion.Route calldata _route) external returns (uint256) {
@@ -307,7 +308,6 @@ contract RoutedConversionTest is Test {
         treasury.setConversionOperator(operator, true);
         treasury.setRoutingIntegration(integration);
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), true);
-        treasury.setPriceReference(address(token), _reference());
         treasury.setConversionPaused(false);
         vm.stopPrank();
         token.mint(donor, 10000);
@@ -434,7 +434,7 @@ contract RoutedConversionTest is Test {
 
     function test_ReferenceFailureCannotTriggerFallbackOrCooldown() public {
         referencePool.setOracleBroken(true);
-        vm.expectRevert(bytes("OLD"));
+        vm.expectRevert(PriceReference.InvalidReference.selector);
         _attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3));
         assertEq(universal.calls(), 0);
         assertEq(oneInch.calls(), 0);
@@ -515,15 +515,11 @@ contract RoutedConversionTest is Test {
         treasury.setRoutingIntegration(integration);
         vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
         treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), true);
-        vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
-        treasury.setPriceReference(address(token), _reference());
         vm.startPrank(safe);
         vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
         treasury.setRoutingIntegration(integration);
         vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
         treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), true);
-        vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
-        treasury.setPriceReference(address(token), _reference());
         vm.stopPrank();
     }
 
@@ -531,7 +527,6 @@ contract RoutedConversionTest is Test {
         assertEq(treasury.getRoutingIntegration().oneInchRouter, address(oneInch));
         assertEq(treasury.getRoutingIntegration().v3Quoter, address(quoter));
         assertEq(treasury.getRoutingIntegration().v3Factory, address(factory));
-        assertEq(treasury.getPriceReference(address(token)).tokens[0], address(token));
         assertEq(
             treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(bridge)), bytes32(uint256(1))
         );
@@ -569,25 +564,22 @@ contract RoutedConversionTest is Test {
         _assertSettled(990);
     }
 
-    function test_V4MultiHopWithReviewedHookAndReferencePath() public {
+    function test_V4MultiHopWithReviewedHookAndDiscoveredReference() public {
         _installBridgePools();
         vm.startPrank(safe);
         treasury.setConversionPaused(true);
         treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), true);
-        PriceReference.Path memory refPath;
-        refPath.tokens = new address[](3);
-        refPath.tokens[0] = address(token);
-        refPath.tokens[1] = address(bridge);
-        refPath.tokens[2] = address(usdc);
-        refPath.fees = new uint24[](2);
-        refPath.fees[0] = 500;
-        refPath.fees[1] = 10000;
-        treasury.setPriceReference(address(token), refPath);
         treasury.setConversionPaused(false);
         vm.stopPrank();
+        referencePool.setOracleBroken(true);
         RoutedConversion.Path memory path;
-        path.tokens = refPath.tokens;
-        path.fees = refPath.fees;
+        path.tokens = new address[](3);
+        path.tokens[0] = address(token);
+        path.tokens[1] = address(bridge);
+        path.tokens[2] = address(usdc);
+        path.fees = new uint24[](2);
+        path.fees[0] = 500;
+        path.fees[1] = 10000;
         path.tickSpacings = new int24[](2);
         path.tickSpacings[0] = 10;
         path.tickSpacings[1] = 200;
@@ -688,6 +680,11 @@ contract RoutedConversionTest is Test {
 
     function test_RepeatedTokenAndDisallowedIntermediateRejected() public {
         _installBridgePools();
+        vm.startPrank(safe);
+        treasury.setConversionPaused(true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(token), true);
+        treasury.setConversionPaused(false);
+        vm.stopPrank();
         RoutedConversion.Path memory path = _path(RoutedConversion.Backend.UniswapV3);
         path.tokens = new address[](4);
         path.tokens[0] = address(token);
@@ -764,30 +761,58 @@ contract RoutedConversionTest is Test {
         _assertFailed();
     }
 
-    function test_InvalidReferenceConfigurations() public {
+    function test_ReferencePrefersDirectPoolWithHighestHarmonicLiquidity() public {
+        _installBridgePools();
+        ConversionPool deeper = new ConversionPool(address(token), address(usdc));
+        deeper.setLiquidityDelta(uint160((uint256(1800) << 128) / 2e18));
+        deeper.setSpot(10000);
+        factory.setPool(address(token), address(usdc), 500, address(deeper));
+        vm.expectRevert(PriceReference.ReferenceDeviation.selector);
+        _attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3));
+
+        deeper.setOracleBroken(true);
+        assertTrue(_attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3)));
+    }
+
+    function test_ReferenceRequiresApprovedCompleteIntermediatePath() public {
+        referencePool.setOracleBroken(true);
+        _installBridgePools();
+        factory.setPool(address(bridge), address(usdc), 10000, address(0));
+        RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.None);
+        vm.expectRevert(PriceReference.InvalidReference.selector);
+        _attempt(plan);
+
+        _installBridgePools();
         vm.startPrank(safe);
         treasury.setConversionPaused(true);
-        PriceReference.Path memory path = _reference();
-        path.fees = new uint24[](0);
-        vm.expectRevert(PriceReference.InvalidReference.selector);
-        treasury.setPriceReference(address(token), path);
-        path = _reference();
-        path.tokens[0] = donor;
-        vm.expectRevert(PriceReference.InvalidReference.selector);
-        treasury.setPriceReference(donor, path);
-        path = _reference();
-        path.tokens = new address[](3);
-        path.tokens[0] = address(token);
-        path.tokens[1] = address(token);
-        path.tokens[2] = address(usdc);
-        path.fees = new uint24[](2);
-        vm.expectRevert(PriceReference.InvalidReference.selector);
-        treasury.setPriceReference(address(token), path);
-        path = _reference();
-        path.fees[0] = 500;
-        vm.expectRevert(PriceReference.InvalidReference.selector);
-        treasury.setPriceReference(address(token), path);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), false);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(token), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(usdc), true);
+        treasury.setConversionPaused(false);
         vm.stopPrank();
+        vm.expectRevert(PriceReference.InvalidReference.selector);
+        _attempt(plan);
+    }
+
+    function test_IntermediateRegistryIsBoundedAndReusesRevokedSlots() public {
+        vm.startPrank(safe);
+        treasury.setConversionPaused(true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(weth), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(usdc), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(token), true);
+        vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(hook), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), false);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), false);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(hook), true);
+        vm.stopPrank();
+        assertEq(
+            treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(token)), bytes32(uint256(1))
+        );
+        assertEq(
+            treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(hook)), bytes32(uint256(1))
+        );
     }
 
     function test_LockedOrDeviatingReferenceCannotBeBypassed() public {
@@ -831,8 +856,7 @@ contract RoutedConversionTest is Test {
         RoutingDefenseHarness harness = new RoutingDefenseHarness();
         vm.expectRevert(PriceReference.InvalidReference.selector);
         harness.checkReference(referencePool, 0, 1);
-        vm.expectRevert(PriceReference.InsufficientLiquidity.selector);
-        harness.checkReference(referencePool, 1800, type(uint128).max);
+        assertEq(harness.checkReference(referencePool, 1800, type(uint128).max), 0);
         vm.expectRevert(RoutedConversion.InvalidRouteQuote.selector);
         harness.invalidPortion(RoutedConversion.Route(RoutedConversion.Backend.None, bytes("")));
     }
@@ -854,34 +878,6 @@ contract RoutedConversionTest is Test {
         _assertFailed();
     }
 
-    function test_CyclicReferenceAndExecutionPathsAreRejected() public {
-        _installBridgePools();
-        PriceReference.Path memory referencePath;
-        referencePath.tokens = new address[](4);
-        referencePath.tokens[0] = address(token);
-        referencePath.tokens[1] = address(bridge);
-        referencePath.tokens[2] = address(token);
-        referencePath.tokens[3] = address(usdc);
-        referencePath.fees = new uint24[](3);
-        referencePath.fees[0] = 500;
-        referencePath.fees[1] = 500;
-        referencePath.fees[2] = 3000;
-        vm.startPrank(safe);
-        treasury.setConversionPaused(true);
-        vm.expectRevert(PriceReference.InvalidReference.selector);
-        treasury.setPriceReference(address(token), referencePath);
-        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(token), true);
-        treasury.setConversionPaused(false);
-        vm.stopPrank();
-        RoutedConversion.Path memory path = _path(RoutedConversion.Backend.UniswapV3);
-        path.tokens = referencePath.tokens;
-        path.fees = referencePath.fees;
-        RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
-        plan.primary.data = abi.encode(path);
-        vm.expectRevert(RoutedConversion.InvalidPath.selector);
-        _attempt(plan);
-    }
-
     function _installBridgePools() internal {
         ConversionPool first = new ConversionPool(address(token), address(bridge));
         ConversionPool second = new ConversionPool(address(bridge), address(usdc));
@@ -891,14 +887,6 @@ contract RoutedConversionTest is Test {
         RoutingV2Pair secondPair = new RoutingV2Pair(address(bridge), address(usdc));
         v2Factory.setPair(address(token), address(bridge), address(firstPair));
         v2Factory.setPair(address(bridge), address(usdc), address(secondPair));
-    }
-
-    function _reference() internal view returns (PriceReference.Path memory path) {
-        path.tokens = new address[](2);
-        path.tokens[0] = address(token);
-        path.tokens[1] = address(usdc);
-        path.fees = new uint24[](1);
-        path.fees[0] = 3000;
     }
 
     function _path(RoutedConversion.Backend _backend) internal view returns (RoutedConversion.Path memory path) {

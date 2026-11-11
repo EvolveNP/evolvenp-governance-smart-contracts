@@ -2,7 +2,7 @@
 
 ## Implemented stages
 
-1. `PriceReference` provides Foundation-selected V3 TWAP reference paths independently of execution venues.
+1. `PriceReference` provides automatic V3 TWAP reference discovery independently of execution venues.
 2. `OneInchConversion` decodes and validates full-fill Classic Swap generic calldata; configured endpoints are pinned by runtime hash.
 3. `RoutedConversion` supports bounded direct/multi-hop Uniswap V3 paths across factory fee tiers without per-pool board approval.
 4. `attemptRoutedConversion` provides a separately gas-bounded primary and optional Uniswap fallback, with atomic rollback and a common minimum.
@@ -15,7 +15,7 @@ Contribution intake, ticket payment, and contribution accounting remain at the t
 
 The expanded implementation cannot fit in one internally inlined application: the initial unlinked build exceeded EIP-170's 24,576-byte runtime limit. `RoutedConversion` therefore uses **statically linked public Solidity library functions**, while `PriceReference` and `OneInchConversion` are internal libraries. This explicitly extends the original single-deployment design. Deploy and review the linked library before linking/deploying the treasury. The compiled link address is immutable; neither operators nor governance can replace it in an existing treasury. Library functions execute against treasury storage through compiler-generated delegatecalls; the treasury still holds all funds and enforces authorization/reentrancy checks. There is no arbitrary delegatecall entry point or developer withdrawal role.
 
-The optimized treasury runtime is 13,097 bytes and the linked library runtime is 19,514 bytes with Solidity 0.8.27, optimizer runs 200. Record the library address, code hash, treasury link references, compiler settings, endpoint addresses and network in the deployment manifest. A changed library requires a newly linked treasury deployment, not an operator configuration update.
+The optimized treasury runtime is 11,699 bytes and the linked library runtime is 18,323 bytes with Solidity 0.8.27, optimizer runs 200. Record the library address, code hash, treasury link references, compiler settings, endpoint addresses and network in the deployment manifest. A changed library requires a newly linked treasury deployment, not an operator configuration update.
 
 Every conversion enters through `attemptRoutedConversion`. A standalone Uniswap swap uses Uniswap as its primary backend and sets the fallback backend to `None`. Both candidates run through the self-only `executeRoutedSwap` helper.
 
@@ -25,11 +25,12 @@ Perform these calls through the fixed Foundation governance address while conver
 
 1. Configure shared safeguards with `setSafeguards`. Percentages remain `uint256` fractions scaled to `1e18 = 100%`; token amounts remain token base units.
 2. Call `setRoutingIntegration` with `(oneInchRouter, universalRouter, v2Factory, v4StateView, v4Quoter, v3Quoter, v3Factory)`. All endpoints must contain code. The V3 quoter must report the configured V3 factory. Router/lens/quoter must report the same nonzero deployed V4 PoolManager. Runtime hashes are recorded and verified when each endpoint is used.
-3. Call `setRoutingPermission(kind, target, allowed)`. Kinds are `Intermediate = 0` and `V4Hook = 2`. ID 1 is reserved. Intermediates permit token paths and hook permissions pin current runtime hashes. No hook is allowed by default except the no-hook address. Permission changes require pause.
-4. For every accepted non-USDC asset, call `setPriceReference(asset, Path(tokens, fees))`. References must start with that asset, end with fixed USDC, contain no repeated tokens, and use one to three canonical V3 pools. This reference is chosen by governance, not supplied by the operator's execution plan. Unconfigured or invalid references block all venues.
-5. Enable input assets and the submitting operator through existing setters, review the configuration, and unpause.
+3. Call `setRoutingPermission(kind, target, allowed)`. Kinds are `Intermediate = 0` and `V4Hook = 2`. ID 1 is reserved. The Foundation can approve up to four intermediate tokens for route validation and reference discovery. Hook permissions pin current runtime hashes. No hook is allowed by default except the no-hook address. Permission changes require pause.
+4. Enable input assets and the submitting operator through existing setters, review the configuration, and unpause.
 
-`getRoutingIntegration`, `getPriceReference`, and `routingPermission` support verification/discovery. Endpoints must match the Universal Router's deployed immutable V2/V3 factory settings: those internal immutables have no public factory getter, so verify deployment source/metadata as part of endpoint review. Matching V4 manager getters alone does not establish endpoint authenticity. Runtime hashes do not detect implementation changes behind a proxy; use reviewed immutable endpoints/hooks or explicitly account for their upgrade governance.
+`getRoutingIntegration` and `routingPermission` support verification/discovery. Endpoints must match the Universal Router's deployed immutable V2/V3 factory settings: those internal immutables have no public factory getter, so verify deployment source/metadata as part of endpoint review. Matching V4 manager getters alone does not establish endpoint authenticity. Runtime hashes do not detect implementation changes behind a proxy; use reviewed immutable endpoints/hooks or explicitly account for their upgrade governance.
+
+The treasury checks the configured V3 factory for a direct asset/USDC reference at fee tiers 100, 500, 3000, and 10000. It skips pools without enough current liquidity, TWAP history, or harmonic liquidity and picks the highest harmonic liquidity for each pair. Ties favor the lower fee tier. If no direct pool qualifies, the treasury tries approved intermediate tokens in registry order and uses the first with both V3 hops available. Revoking an intermediate can change registry order. The chosen pools must then pass the spot-to-TWAP deviation check. A failed deviation check or a missing reference blocks execution before either swap route runs.
 
 ABI support is deliberately versioned:
 

@@ -35,8 +35,7 @@ contract AssetConversionDefensesTest is Test {
         vm.expectRevert(PriceReference.InvalidReference.selector);
         this.referencePrice();
         pool.setLiquidityDelta(uint160(uint256(1800) << 128));
-        vm.expectRevert(PriceReference.InsufficientLiquidity.selector);
-        this.referencePrice();
+        assertEq(this.referencePrice(), 0);
     }
 
     function test_RoundsNegativeMeanTickDown() public {
@@ -56,7 +55,8 @@ contract AssetConversionDefensesTest is Test {
     }
 
     function referencePrice() external view returns (uint160) {
-        return PriceReference.sqrtPrice(IV3Pool(address(pool)), 1800, 1e12);
+        (uint160 price,) = PriceReference.sqrtPrice(IV3Pool(address(pool)), 1800, 1e12);
+        return price;
     }
 
     function quoteAtZero() external pure returns (uint256) {

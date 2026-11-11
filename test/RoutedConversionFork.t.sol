@@ -4,7 +4,6 @@ pragma solidity ^0.8.20;
 import {Test} from "forge-std/Test.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
-import {PriceReference} from "../src/libraries/PriceReference.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
 import {IV3Router} from "../src/interfaces/IUniswapV3.sol";
 import {IOneInchRouter, IV4StateView} from "../src/interfaces/IRouting.sol";
@@ -58,8 +57,6 @@ contract RoutedConversionForkTest is Test {
         );
         treasury.setAssetAllowed(WETH, true);
         treasury.setAssetAllowed(USDT, true);
-        _reference(WETH, 500);
-        _reference(USDT, 100);
     }
 
     function testFork_RoutedV2AndV3UseRealUniversalRouter() public {
@@ -136,16 +133,6 @@ contract RoutedConversionForkTest is Test {
         );
         assertEq(IERC20(WETH).allowance(address(treasury), 0x111111125421cA6dc452d289314280a0f8842A65), 0);
         assertEq(treasury.availableUSDC(), IERC20(USDC).balanceOf(address(treasury)));
-    }
-
-    function _reference(address _asset, uint24 _fee) private {
-        PriceReference.Path memory path;
-        path.tokens = new address[](2);
-        path.tokens[0] = _asset;
-        path.tokens[1] = USDC;
-        path.fees = new uint24[](1);
-        path.fees[0] = _fee;
-        treasury.setPriceReference(_asset, path);
     }
 
     function _native(RoutedConversion.Backend _backend, address _asset, uint24 _fee, int24 _spacing)

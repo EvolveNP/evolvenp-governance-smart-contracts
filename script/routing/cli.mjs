@@ -106,7 +106,8 @@ export async function planContribution(id, context) {
       if (ttl < 1) throw new Error('Invalid execution deadline');
       const deadline = BigInt(latest.timestamp + ttl);
       const plan = buildPlan(id, amount, deadline, selected, aggregationRoute);
-      const gasLimit = 2n * (limits.executionGasLimit + limits.executionGasLimit / 63n + 30000n) + 800000n;
+      // Reference discovery can inspect up to 36 V3 pools before the gas-bounded swaps.
+      const gasLimit = 2n * (limits.executionGasLimit + limits.executionGasLimit / 63n + 30000n) + 2500000n;
       try {
         if (await treasury.attemptRoutedConversion.staticCall(plan, { from: operator, gasLimit })) return { plan, gasLimit };
       } catch { /* route/policy/reference may have changed; try another candidate */ }

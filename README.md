@@ -9,7 +9,7 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 - For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}()`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded as pending under the WETH asset address, and emits the same `ContributionReceived` event.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
 
-Routed conversion supports constrained 1inch Classic Swap and typed Uniswap V2/V3/V4 paths, independent governance-selected TWAP references, and gas-bounded Uniswap fallback. A statically linked `RoutedConversion` library keeps treasury and library bytecode within Ethereum's deployment limits. See [ROUTING.md](docs/ROUTING.md) for setup, executor/hook trust boundaries, supported ABI versions, and the read-only quote planner / opt-in worker.
+Routed conversion supports constrained 1inch Classic Swap and typed Uniswap V2/V3/V4 paths, automatically discovered V3 TWAP references, and gas-bounded Uniswap fallback. A statically linked `RoutedConversion` library keeps treasury and library bytecode within Ethereum's deployment limits. See [ROUTING.md](docs/ROUTING.md) for setup, executor/hook trust boundaries, supported ABI versions, and the read-only quote planner / opt-in worker.
 
 Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
 

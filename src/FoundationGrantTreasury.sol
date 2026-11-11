@@ -6,7 +6,6 @@ import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/uti
 import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {AssetConversion} from "./libraries/AssetConversion.sol";
-import {PriceReference} from "./libraries/PriceReference.sol";
 import {RoutedConversion} from "./libraries/RoutedConversion.sol";
 
 contract FoundationGrantTreasury is ReentrancyGuard {
@@ -53,7 +52,6 @@ contract FoundationGrantTreasury is ReentrancyGuard {
 
     event RoutingIntegrationUpdated(RoutedConversion.Integration integration);
     event RoutingPermissionUpdated(RoutedConversion.Permission indexed kind, address indexed target, bool allowed);
-    event PriceReferenceUpdated(address indexed asset, address[] tokens, uint24[] fees);
     event RouteAttemptFailed(uint256 indexed contributionId, RoutedConversion.Backend indexed backend);
     event RouteSettled(uint256 indexed contributionId, RoutedConversion.Backend indexed backend, bool usedFallback);
 
@@ -257,26 +255,10 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         emit RoutingPermissionUpdated(_kind, _target, _allowed);
     }
 
-    /// @notice Sets the fixed, execution-independent reference path for one input asset while paused.
-    /// @param _asset Input token whose USDC valuation will use this path.
-    /// @param _path Governance-selected V3 tokens and fee tiers, limited to three hops.
-    function setPriceReference(address _asset, PriceReference.Path calldata _path) external onlyByFoundation {
-        if (!conversionPaused) revert ConversionUnavailable();
-        RoutedConversion.setReference(_routing, _asset, usdc, _path);
-        emit PriceReferenceUpdated(_asset, _path.tokens, _path.fees);
-    }
-
     /// @notice Reads the installed routed-execution endpoints.
     /// @return Current routed integration, or zero addresses before configuration.
     function getRoutingIntegration() external view returns (RoutedConversion.Integration memory) {
         return _routing.integration;
-    }
-
-    /// @notice Reads the Foundation-selected reference path for an asset.
-    /// @param _asset Input token to inspect.
-    /// @return Configured V3 reference path, or empty arrays if unavailable.
-    function getPriceReference(address _asset) external view returns (PriceReference.Path memory) {
-        return _routing.references[_asset];
     }
 
     /// @notice Reads routing permissions for service discovery and deployment verification.
@@ -285,7 +267,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     /// @return Permission marker (one for an intermediate) or pinned hook runtime hash; zero means disabled.
     function routingPermission(RoutedConversion.Permission _kind, address _target) external view returns (bytes32) {
         if (_kind == RoutedConversion.Permission.Intermediate) {
-            return _routing.intermediates[_target] ? bytes32(uint256(1)) : bytes32(0);
+            return _routing.intermediateIndexes[_target] != 0 ? bytes32(uint256(1)) : bytes32(0);
         }
         if (_kind == RoutedConversion.Permission.Reserved) return bytes32(0);
         return _routing.hooks[_target];
