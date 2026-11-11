@@ -19,6 +19,18 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     uint256 public availableUSDC;
     uint256 public ticketCount;
 
+    struct InitialRoutingPermission {
+        RoutedConversion.Permission kind;
+        address target;
+    }
+
+    struct ConversionConfig {
+        AssetConversion.Safeguards safeguards;
+        RoutedConversion.Integration integration;
+        address[] operators;
+        InitialRoutingPermission[] permissions;
+    }
+
     enum TicketStatus {
         Pending,
         Paid,
@@ -119,12 +131,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         _disableInitializers();
     }
 
-    /// @notice Initializes the proxy with its Foundation, USDC, and WETH addresses.
+    /// @notice Initializes the proxy with its Foundation, tokens, and conversion configuration.
     /// @dev Tokens must have deployed code and USDC must differ from WETH. Conversions start paused.
     /// @param _foundationAddress Nonzero Foundation governance address intended to be the board Safe.
     /// @param _usdc Deployed USDC token used for settlement and available-funding accounting.
     /// @param _weth Deployed WETH token used to wrap native ETH contributions.
-    function initialize(address _foundationAddress, address _usdc, address _weth) external initializer {
+    /// @param _config Validated initial safeguards, endpoints, operators, and routing permissions.
+    function initialize(address _foundationAddress, address _usdc, address _weth, ConversionConfig calldata _config)
+        external
+        initializer
+    {
         if (_foundationAddress == address(0) || _usdc.code.length == 0 || _weth.code.length == 0 || _weth == _usdc) {
             revert InvalidAddress();
         }
@@ -134,6 +150,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         usdc = _usdc;
         weth = _weth;
         conversionPaused = true;
+
+        _setSafeguards(_config.safeguards);
+        _setRoutingIntegration(_config.integration);
+        for (uint256 index; index < _config.operators.length; ++index) {
+            _setConversionOperator(_config.operators[index], true);
+        }
+        for (uint256 index; index < _config.permissions.length; ++index) {
+            InitialRoutingPermission calldata permission = _config.permissions[index];
+            _setRoutingPermission(permission.kind, permission.target, true);
+        }
     }
 
     /// @dev Authorizes UUPS upgrades only from the Foundation governance address.
@@ -218,9 +244,15 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// limits must be positive; execution gas must be between 100,000 and 5,000,000 inclusive.
     /// @param limits Shared pricing, liquidity, deadline, retry, and execution-gas settings.
     function setSafeguards(AssetConversion.Safeguards calldata limits) external onlyByFoundation {
-        AssetConversion.validateSafeguards(limits);
-        safeguards = limits;
-        emit SafeguardsUpdated(limits);
+        _setSafeguards(limits);
+    }
+
+    /// @dev Shares safeguard validation and events between initialization and Foundation updates.
+    /// @param _limits Conversion limits to validate and store.
+    function _setSafeguards(AssetConversion.Safeguards calldata _limits) private {
+        AssetConversion.validateSafeguards(_limits);
+        safeguards = _limits;
+        emit SafeguardsUpdated(_limits);
     }
 
     /// @notice Grants or revokes permission to submit conversion attempts.
@@ -229,9 +261,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// @param operator Nonzero service or wallet address whose permission is being changed.
     /// @param allowed True to authorize conversion attempts; false to revoke that permission.
     function setConversionOperator(address operator, bool allowed) external onlyByFoundation {
-        if (operator == address(0)) revert InvalidAddress();
-        conversionOperators[operator] = allowed;
-        emit ConversionOperatorUpdated(operator, allowed);
+        _setConversionOperator(operator, allowed);
+    }
+
+    /// @dev Shares operator validation and events between initialization and Foundation updates.
+    /// @param _operator Nonzero conversion operator.
+    /// @param _allowed Whether the operator can submit conversions.
+    function _setConversionOperator(address _operator, bool _allowed) private {
+        if (_operator == address(0)) revert InvalidAddress();
+        conversionOperators[_operator] = _allowed;
+        emit ConversionOperatorUpdated(_operator, _allowed);
     }
 
     /// @notice Pauses or resumes conversion attempts without stopping contributions.
@@ -250,6 +289,12 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// @param _integration Router, V2 factory, V4 state lens and V4 quoter addresses; runtime hashes are pinned.
     function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
+        _setRoutingIntegration(_integration);
+    }
+
+    /// @dev Validates, pins, and emits routing endpoints during initialization or a paused update.
+    /// @param _integration Routing endpoints to install.
+    function _setRoutingIntegration(RoutedConversion.Integration calldata _integration) private {
         RoutedConversion.configure(_routing, _integration);
         emit RoutingIntegrationUpdated(_integration);
     }
@@ -263,6 +308,14 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         onlyByFoundation
     {
         if (!conversionPaused) revert ConversionUnavailable();
+        _setRoutingPermission(_kind, _target, _allowed);
+    }
+
+    /// @dev Shares permission validation and events between initialization and paused updates.
+    /// @param _kind Permission class.
+    /// @param _target Token or hook whose permission changes.
+    /// @param _allowed Whether to grant the permission.
+    function _setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed) private {
         RoutedConversion.setPermission(_routing, _kind, _target, _allowed);
         emit RoutingPermissionUpdated(_kind, _target, _allowed);
     }

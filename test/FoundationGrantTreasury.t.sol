@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
+import {InitializationEndpoint, conversionConfig} from "./TreasuryInitialization.sol";
 import {Test} from "forge-std/Test.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
@@ -96,6 +97,7 @@ contract FoundationGrantTreasuryV2 is FoundationGrantTreasury {
 contract FoundationGrantTreasuryTest is Test {
     FoundationGrantTreasury internal treasury;
     FoundationGrantTreasury internal implementation;
+    address internal initializationEndpoint;
     IntakeToken internal token;
     IntakeToken internal usdc;
     IntakeWETH internal weth;
@@ -113,9 +115,13 @@ contract FoundationGrantTreasuryTest is Test {
         usdc = new IntakeToken(6);
         weth = new IntakeWETH();
         implementation = new FoundationGrantTreasury();
+        initializationEndpoint = address(new InitializationEndpoint());
         ERC1967Proxy proxy = new ERC1967Proxy(
             address(implementation),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), address(weth)))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (foundation, address(usdc), address(weth), conversionConfig(initializationEndpoint))
+            )
         );
         treasury = FoundationGrantTreasury(address(proxy));
         vm.startPrank(foundation);
@@ -137,9 +143,9 @@ contract FoundationGrantTreasuryTest is Test {
         assertTrue(treasury.conversionPaused());
 
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        treasury.initialize(member, address(usdc), address(weth));
+        treasury.initialize(member, address(usdc), address(weth), conversionConfig(initializationEndpoint));
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        implementation.initialize(member, address(usdc), address(weth));
+        implementation.initialize(member, address(usdc), address(weth), conversionConfig(initializationEndpoint));
     }
 
     function test_OnlyFoundationCanUpgradeEvenWhenCallerIsConversionOperator() public {
@@ -321,17 +327,26 @@ contract FoundationGrantTreasuryTest is Test {
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
         new ERC1967Proxy(
             address(implementation),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (address(0), address(usdc), address(weth)))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (address(0), address(usdc), address(weth), conversionConfig(initializationEndpoint))
+            )
         );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
         new ERC1967Proxy(
             address(implementation),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(0), address(weth)))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (foundation, address(0), address(weth), conversionConfig(initializationEndpoint))
+            )
         );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
         new ERC1967Proxy(
             address(implementation),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, member, address(weth)))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (foundation, member, address(weth), conversionConfig(initializationEndpoint))
+            )
         );
     }
 
@@ -568,17 +583,26 @@ contract FoundationGrantTreasuryTest is Test {
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
         new ERC1967Proxy(
             address(implementation),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), address(0)))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (foundation, address(usdc), address(0), conversionConfig(initializationEndpoint))
+            )
         );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
         new ERC1967Proxy(
             address(implementation),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), member))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (foundation, address(usdc), member, conversionConfig(initializationEndpoint))
+            )
         );
         vm.expectRevert(FoundationGrantTreasury.InvalidAddress.selector);
         new ERC1967Proxy(
             address(implementation),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (foundation, address(usdc), address(usdc)))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (foundation, address(usdc), address(usdc), conversionConfig(initializationEndpoint))
+            )
         );
     }
 

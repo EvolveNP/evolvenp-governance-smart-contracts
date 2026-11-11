@@ -43,23 +43,24 @@ contract RoutedConversionForkTest is Test {
         string memory rpc = vm.envOr("MAINNET_RPC_URL", string(""));
         vm.skip(bytes(rpc).length == 0);
         vm.createSelectFork(rpc, vm.envOr("MAINNET_FORK_BLOCK", uint256(26341493)));
+        FoundationGrantTreasury.ConversionConfig memory config;
+        config.safeguards = AssetConversion.Safeguards(1e16, 5e16, 1e17, 1800, 120, 3600, 4000000, 1);
+        config.integration = RoutedConversion.Integration(
+            0x111111125421cA6dc452d289314280a0f8842A65,
+            0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af,
+            0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f,
+            STATE_VIEW,
+            0x99bd42B2B22e531f283b7F8a86dFf631EB16A9D1,
+            0x61fFE014bA17989E743c5F6cB21bF9697530B21e,
+            0x1F98431c8aD98523631AE4a59f267346ea31F984
+        );
+        config.operators = new address[](0);
+        config.permissions = new FoundationGrantTreasury.InitialRoutingPermission[](0);
         ERC1967Proxy proxy = new ERC1967Proxy(
             address(new FoundationGrantTreasury()),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (address(this), USDC, WETH))
+            abi.encodeCall(FoundationGrantTreasury.initialize, (address(this), USDC, WETH, config))
         );
         treasury = FoundationGrantTreasury(address(proxy));
-        treasury.setSafeguards(AssetConversion.Safeguards(1e16, 5e16, 1e17, 1800, 120, 3600, 4000000, 1));
-        treasury.setRoutingIntegration(
-            RoutedConversion.Integration(
-                0x111111125421cA6dc452d289314280a0f8842A65,
-                0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af,
-                0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f,
-                STATE_VIEW,
-                0x99bd42B2B22e531f283b7F8a86dFf631EB16A9D1,
-                0x61fFE014bA17989E743c5F6cB21bF9697530B21e,
-                0x1F98431c8aD98523631AE4a59f267346ea31F984
-            )
-        );
         treasury.setAssetAllowed(WETH, true);
         treasury.setAssetAllowed(USDT, true);
     }

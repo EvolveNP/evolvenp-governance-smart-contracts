@@ -2,6 +2,7 @@
 pragma solidity ^0.8.20;
 
 import {Test} from "forge-std/Test.sol";
+import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {IV3Pool} from "../src/interfaces/IUniswapV3.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
@@ -249,6 +250,7 @@ contract RoutingDefenseHarness {
 }
 
 contract RoutedConversionTest is Test {
+    using stdStorage for StdStorage;
     FoundationGrantTreasury internal treasury;
     IntakeToken internal token;
     IntakeToken internal usdc;
@@ -277,11 +279,6 @@ contract RoutedConversionTest is Test {
         usdc = new IntakeToken(6);
         bridge = new IntakeToken(18);
         weth = new IntakeWETH();
-        ERC1967Proxy proxy = new ERC1967Proxy(
-            address(new FoundationGrantTreasury()),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth)))
-        );
-        treasury = FoundationGrantTreasury(address(proxy));
         factory = new ConversionFactory();
         referencePool = new ConversionPool(address(token), address(usdc));
         factory.setPool(address(token), address(usdc), 3000, address(referencePool));
@@ -306,13 +303,14 @@ contract RoutedConversionTest is Test {
             address(factory)
         );
         limits = AssetConversion.Safeguards(1e16, 2e16, 5e16, 1800, 120, 3600, 1500000, 1e12);
+        ERC1967Proxy proxy = new ERC1967Proxy(
+            address(new FoundationGrantTreasury()),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth), _initialConfig()))
+        );
+        treasury = FoundationGrantTreasury(address(proxy));
         vm.startPrank(safe);
         treasury.setAssetAllowed(address(token), true);
         treasury.setAssetAllowed(address(usdc), true);
-        treasury.setSafeguards(limits);
-        treasury.setConversionOperator(operator, true);
-        treasury.setRoutingIntegration(integration);
-        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), true);
         treasury.setConversionPaused(false);
         vm.stopPrank();
         token.mint(donor, 10000);
@@ -320,6 +318,16 @@ contract RoutedConversionTest is Test {
         token.approve(address(treasury), 10000);
         treasury.contribute(address(token), 1000);
         vm.stopPrank();
+    }
+
+    function _initialConfig() internal view returns (FoundationGrantTreasury.ConversionConfig memory config) {
+        config.safeguards = limits;
+        config.integration = integration;
+        config.operators = new address[](1);
+        config.operators[0] = operator;
+        config.permissions = new FoundationGrantTreasury.InitialRoutingPermission[](1);
+        config.permissions[0] =
+            FoundationGrantTreasury.InitialRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge));
     }
 
     function test_OneInchSucceedsWithoutExecutorApprovalAndCreditsActualProceeds() public {
@@ -936,17 +944,66 @@ contract RoutedConversionTest is Test {
         return RoutedConversion.Plan(1, 1000, block.timestamp + 60, 980, _route(_primary), _route(_fallback));
     }
 
-    function test_CannotResumeWithoutRoutedEndpoints() public {
+    function test_InitializeInstallsConversionConfigurationWhilePaused() public {
+        FoundationGrantTreasury.ConversionConfig memory config = _initialConfig();
+        config.permissions[0] =
+            FoundationGrantTreasury.InitialRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook));
         ERC1967Proxy proxy = new ERC1967Proxy(
             address(new FoundationGrantTreasury()),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth)))
+            abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth), config))
         );
         FoundationGrantTreasury fresh = FoundationGrantTreasury(address(proxy));
-        vm.startPrank(safe);
-        fresh.setSafeguards(limits);
+
+        assertTrue(fresh.conversionPaused());
+        assertTrue(fresh.conversionOperators(operator));
+        assertEq(fresh.getRoutingIntegration().oneInchRouter, address(oneInch));
+        (,,, uint32 twapWindow,,,,) = fresh.safeguards();
+        assertEq(twapWindow, limits.twapWindow);
+        assertEq(fresh.routingPermission(RoutedConversion.Permission.V4Hook, address(hook)), address(hook).codehash);
+    }
+
+    function test_CannotResumeLegacyProxyWithoutRoutedEndpoints() public {
+        vm.prank(safe);
+        treasury.setConversionPaused(true);
+
+        // An earlier proxy could be initialized before its routing endpoints were installed.
+        stdstore.target(address(treasury)).sig(treasury.getRoutingIntegration.selector).depth(1)
+            .checked_write(address(0));
+        vm.prank(safe);
         vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
-        fresh.setConversionPaused(false);
-        vm.stopPrank();
+        treasury.setConversionPaused(false);
+    }
+
+    function test_InitializeRejectsInvalidConversionConfiguration() public {
+        FoundationGrantTreasury implementation = new FoundationGrantTreasury();
+        FoundationGrantTreasury.ConversionConfig memory config = _initialConfig();
+
+        config.safeguards.twapWindow = 0;
+        _expectInitializationRevert(implementation, config, AssetConversion.InvalidConfiguration.selector);
+
+        config = _initialConfig();
+        config.integration.oneInchRouter = address(0);
+        _expectInitializationRevert(implementation, config, RoutedConversion.InvalidRoutingConfiguration.selector);
+
+        config = _initialConfig();
+        config.operators[0] = address(0);
+        _expectInitializationRevert(implementation, config, FoundationGrantTreasury.InvalidAddress.selector);
+
+        config = _initialConfig();
+        config.permissions[0].kind = RoutedConversion.Permission.Reserved;
+        _expectInitializationRevert(implementation, config, RoutedConversion.InvalidRoutingConfiguration.selector);
+    }
+
+    function _expectInitializationRevert(
+        FoundationGrantTreasury _implementation,
+        FoundationGrantTreasury.ConversionConfig memory _config,
+        bytes4 _error
+    ) private {
+        vm.expectRevert(_error);
+        new ERC1967Proxy(
+            address(_implementation),
+            abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth), _config))
+        );
     }
 
     function test_V3ConfigurationRejectsMismatchedQuoterFactory() public {

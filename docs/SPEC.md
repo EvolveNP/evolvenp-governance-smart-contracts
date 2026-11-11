@@ -72,7 +72,7 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 | --- | --- |
 | `contribute(address asset, uint256 amount)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise queue pending conversion |
 | `contributeETH()` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, and record pending input using the shared ID sequence/event |
-| `initialize(foundationAddress, usdc, weth)` | Called once by the proxy constructor; conversions start paused |
+| `initialize(foundationAddress, usdc, weth, conversionConfig)` | Called once by the proxy constructor to validate and install safeguards, endpoints, operators and routing permissions; conversions start paused |
 | `upgradeToAndCall(newImplementation, data)` | Foundation only through the proxy; install a UUPS-compatible implementation and optionally run migration calldata atomically |
 | `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |
 | `setSafeguards(...)` | Safe only; update shared limits independently of token approval; validate parameter ranges |

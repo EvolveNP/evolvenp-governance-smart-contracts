@@ -13,7 +13,7 @@ Contribution intake, ticket payment, and contribution accounting remain at the t
 
 ## Deployment and upgrades
 
-The treasury uses OpenZeppelin UUPS behind OpenZeppelin’s `ERC1967Proxy`. The proxy constructor initializes the Foundation, USDC and WETH addresses in the deployment transaction. Conversions start paused. The implementation locks its own initializer.
+The treasury uses OpenZeppelin UUPS behind OpenZeppelin’s `ERC1967Proxy`. The proxy constructor initializes the Foundation, USDC and WETH addresses, safeguards, routing integrations, conversion operators and routing permissions in the deployment transaction. Conversions start paused. The implementation locks its own initializer.
 
 Install the pinned dependencies with `npm ci --ignore-scripts`. Deploy in this order using the same network and deployer options for each Foundry command.
 
@@ -24,14 +24,18 @@ forge create src/FoundationGrantTreasury.sol:FoundationGrantTreasury \
   --libraries "src/libraries/RoutedConversion.sol:RoutedConversion:$ROUTED_CONVERSION" \
   --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast
 
-INIT_DATA=$(cast calldata "initialize(address,address,address)" "$FOUNDATION_SAFE" "$USDC" "$WETH")
+INITIALIZE_SIGNATURE='initialize(address,address,address,((uint256,uint256,uint256,uint32,uint32,uint32,uint32,uint128),(address,address,address,address,address,address,address),address[],(uint8,address)[]))'
+CONVERSION_CONFIG="($SAFEGUARDS,$ROUTING_INTEGRATION,$OPERATORS,$ROUTING_PERMISSIONS)"
+INIT_DATA=$(cast calldata "$INITIALIZE_SIGNATURE" "$FOUNDATION_SAFE" "$USDC" "$WETH" "$CONVERSION_CONFIG")
 
 forge create node_modules/@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol:ERC1967Proxy \
   --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast \
   --constructor-args "$IMPLEMENTATION" "$INIT_DATA"
 ```
 
-Set `ROUTED_CONVERSION` and `IMPLEMENTATION` to the addresses returned by the first two commands. Record the proxy address, implementation address, linked library address and code hash, compiler settings, and network. Always pass the encoded initializer in the proxy constructor. Verify the proxy's Foundation and token getters before configuring routing. Use the proxy address for treasury calls, token approvals, 1inch swap requests and worker configuration. Balances and treasury state live at the proxy address.
+Supply `SAFEGUARDS` as `(slippage,maxPriceImpact,maxDeviation,twapWindow,maxDeadlineDelay,retryDelay,executionGasLimit,minLiquidity)`. Supply `ROUTING_INTEGRATION` as `(oneInchRouter,universalRouter,v2Factory,v4StateView,v4Quoter,v3Quoter,v3Factory)`. Use an address array for `OPERATORS` and a `(kind,target)` tuple array for `ROUTING_PERMISSIONS`, for example `[(0,0x…)]` for an intermediate token. Use `[]` for either list when the Foundation needs no initial grants.
+
+Set `ROUTED_CONVERSION` and `IMPLEMENTATION` to the addresses returned by the first two commands. Record the proxy address, implementation address, linked library address and code hash, compiler settings, and network. Always pass the encoded initializer in the proxy constructor. Verify the proxy's Foundation, token and conversion settings before unpausing. Use the proxy address for treasury calls, token approvals, 1inch swap requests and worker configuration. Balances and treasury state live at the proxy address.
 
 To upgrade, deploy a compatible UUPS implementation linked to the intended routing library. Compare the new storage layout against the deployed version, including nested structs such as `RoutedConversion.Policy`, and keep the Foundation authorization in the new implementation. Then have the Foundation Safe call `upgradeToAndCall(newImplementation, data)` on the proxy with zero ETH. Use `0x` for `data` when no migration is required. A new implementation can change treasury behavior, so the Safe must review its code and linked library before approving the upgrade. Existing standalone deployments require a separate migration.
 
@@ -39,12 +43,12 @@ Every conversion enters through `attemptRoutedConversion`. A standalone Uniswap 
 
 ## Safe configuration
 
-Perform these calls through the fixed Foundation governance address while conversions are paused:
+The initializer installs the conversion settings. The Foundation can update them after deployment:
 
 1. Configure shared safeguards with `setSafeguards`. Percentages remain `uint256` fractions scaled to `1e18 = 100%`; token amounts remain token base units.
 2. Call `setRoutingIntegration` with `(oneInchRouter, universalRouter, v2Factory, v4StateView, v4Quoter, v3Quoter, v3Factory)`. All endpoints must contain code. The V3 quoter must report the configured V3 factory. Router/lens/quoter must report the same nonzero deployed V4 PoolManager. Runtime hashes are recorded and verified when each endpoint is used.
 3. Call `setRoutingPermission(kind, target, allowed)`. Kinds are `Intermediate = 0` and `V4Hook = 2`. ID 1 is reserved. The Foundation can approve up to four intermediate tokens for route validation and reference discovery. Hook permissions pin current runtime hashes. No hook is allowed by default except the no-hook address. Permission changes require pause.
-4. Enable input assets and the submitting operator through existing setters, review the configuration, and unpause.
+4. Use `setConversionOperator` to grant or revoke operator access. Enable input assets through `setAssetAllowed`, review the configuration, and unpause.
 
 `getRoutingIntegration` and `routingPermission` support verification/discovery. Endpoints must match the Universal Router's deployed immutable V2/V3 factory settings: those internal immutables have no public factory getter, so verify deployment source/metadata as part of endpoint review. Matching V4 manager getters alone does not establish endpoint authenticity. Runtime hashes do not detect implementation changes behind a proxy; use reviewed immutable endpoints/hooks or explicitly account for their upgrade governance.
 

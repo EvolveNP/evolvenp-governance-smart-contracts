@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
+import {InitializationEndpoint, conversionConfig} from "./TreasuryInitialization.sol";
 import {Test} from "forge-std/Test.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
@@ -99,7 +100,10 @@ contract GrantTicketsTest is Test {
         safe = new TicketSafeCallback();
         ERC1967Proxy proxy = new ERC1967Proxy(
             address(new FoundationGrantTreasury()),
-            abi.encodeCall(FoundationGrantTreasury.initialize, (address(safe), address(usdc), address(weth)))
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (address(safe), address(usdc), address(weth), conversionConfig(address(new InitializationEndpoint())))
+            )
         );
         treasury = FoundationGrantTreasury(address(proxy));
         vm.prank(address(safe));
