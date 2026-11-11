@@ -1,0 +1,15 @@
+{
+  "name": "foundation-grant-routing",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "routing:plan": "node script/routing/cli.mjs",
+    "test:routing": "node --test test/routing/*.test.mjs"
+  },
+  "dependencies": {
+    "ethers": "6.17.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

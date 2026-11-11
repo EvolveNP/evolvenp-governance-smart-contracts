@@ -6,6 +6,8 @@ import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/uti
 import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {AssetConversion} from "./libraries/AssetConversion.sol";
+import {PriceReference} from "./libraries/PriceReference.sol";
+import {RoutedConversion} from "./libraries/RoutedConversion.sol";
 
 contract FoundationGrantTreasury is ReentrancyGuard {
     using SafeERC20 for IERC20;
@@ -49,6 +51,13 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     mapping(address => bool) public conversionOperators;
     mapping(address => bool) public conversionPools;
     mapping(uint256 => uint256) public failedAttempts;
+    RoutedConversion.Policy private _routing;
+
+    event RoutingIntegrationUpdated(RoutedConversion.Integration integration);
+    event RoutingPermissionUpdated(RoutedConversion.Permission indexed kind, address indexed target, bool allowed);
+    event PriceReferenceUpdated(address indexed asset, address[] tokens, uint24[] fees);
+    event RouteAttemptFailed(uint256 indexed contributionId, RoutedConversion.Backend indexed backend);
+    event RouteSettled(uint256 indexed contributionId, RoutedConversion.Backend indexed backend, bool usedFallback);
 
     error ConversionUnavailable();
     error OnlyConversionOperator();
@@ -274,7 +283,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         if (msg.sender != foundationAddress && !conversionOperators[msg.sender]) {
             revert OnlyConversionOperator();
         }
-        if (conversionPaused) revert ConversionUnavailable();
+        if (conversionPaused || _routing.integration.universalRouter != address(0)) revert ConversionUnavailable();
         Contribution storage contribution = contributions[contributionId];
         if (contribution.id == 0 || contribution.status != Status.Pending) revert InvalidContribution();
         if (!assetAllowed[contribution.asset]) revert AssetNotAllowed(contribution.asset);
@@ -318,6 +327,165 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     function executeSwap(AssetConversion.Request calldata request) external returns (uint256 proceeds) {
         if (msg.sender != address(this)) revert OnlySelf();
         return AssetConversion.execute(conversionIntegration, safeguards, request);
+    }
+
+    /// @notice Configures reviewed 1inch and Universal Router endpoints while conversions are paused.
+    /// @dev Enables routed mode and permanently disables the legacy single-pool entry point to avoid oracle-policy bypass.
+    /// @param _integration Router, V2 factory, V4 state lens and V4 quoter addresses; runtime hashes are pinned.
+    function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
+        if (!conversionPaused) revert ConversionUnavailable();
+        RoutedConversion.configure(_routing, _integration);
+        emit RoutingIntegrationUpdated(_integration);
+    }
+
+    /// @notice Changes an intermediate-token, 1inch-executor, or V4-hook permission while paused.
+    /// @param _kind Permission class; executors and hooks are pinned to their current runtime code.
+    /// @param _target Address whose permission changes.
+    /// @param _allowed True to grant permission; false to revoke it.
+    function setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed)
+        external
+        onlyByFoundation
+    {
+        if (!conversionPaused) revert ConversionUnavailable();
+        RoutedConversion.setPermission(_routing, _kind, _target, _allowed);
+        emit RoutingPermissionUpdated(_kind, _target, _allowed);
+    }
+
+    /// @notice Sets the fixed, execution-independent reference path for one input asset while paused.
+    /// @param _asset Input token whose USDC valuation will use this path.
+    /// @param _path Governance-selected V3 tokens and fee tiers, limited to three hops.
+    function setPriceReference(address _asset, PriceReference.Path calldata _path) external onlyByFoundation {
+        if (!conversionPaused) revert ConversionUnavailable();
+        RoutedConversion.setReference(_routing, _asset, usdc, conversionIntegration.factory, _path);
+        emit PriceReferenceUpdated(_asset, _path.tokens, _path.fees);
+    }
+
+    /// @notice Reads the installed routed-execution endpoints.
+    /// @return Current routed integration, or zero addresses before configuration.
+    function getRoutingIntegration() external view returns (RoutedConversion.Integration memory) {
+        return _routing.integration;
+    }
+
+    /// @notice Reads the Foundation-selected reference path for an asset.
+    /// @param _asset Input token to inspect.
+    /// @return Configured V3 reference path, or empty arrays if unavailable.
+    function getPriceReference(address _asset) external view returns (PriceReference.Path memory) {
+        return _routing.references[_asset];
+    }
+
+    /// @notice Reads routing permissions for service discovery and deployment verification.
+    /// @param _kind Permission class.
+    /// @param _target Token, executor or hook address.
+    /// @return Permission marker (one for an intermediate) or pinned executor/hook runtime hash; zero means disabled.
+    function routingPermission(RoutedConversion.Permission _kind, address _target) external view returns (bytes32) {
+        if (_kind == RoutedConversion.Permission.Intermediate) {
+            return _routing.intermediates[_target] ? bytes32(uint256(1)) : bytes32(0);
+        }
+        if (_kind == RoutedConversion.Permission.OneInchExecutor) return _routing.executors[_target];
+        return _routing.hooks[_target];
+    }
+
+    /// @notice Attempts one route and, after atomic rollback on failure, an optional independent Uniswap fallback.
+    /// @dev Common reference validation precedes both attempts. Invalid references/payloads revert without cooldown.
+    /// Only an overall execution failure creates a retry delay. Successful accounting occurs once, on measured USDC.
+    /// @param _plan Contribution, exact portion (at most uint128), deadline, minimum and prebuilt candidates.
+    /// @return success Whether one candidate settled successfully.
+    function attemptRoutedConversion(RoutedConversion.Plan calldata _plan)
+        external
+        nonReentrant
+        returns (bool success)
+    {
+        if (msg.sender != foundationAddress && !conversionOperators[msg.sender]) {
+            revert OnlyConversionOperator();
+        }
+        if (conversionPaused || _routing.integration.universalRouter == address(0)) revert ConversionUnavailable();
+        Contribution storage contribution = contributions[_plan.contributionId];
+        if (contribution.id == 0 || contribution.status != Status.Pending) revert InvalidContribution();
+        if (!assetAllowed[contribution.asset]) revert AssetNotAllowed(contribution.asset);
+        if (
+            _plan.amountIn == 0 || _plan.amountIn > contribution.remainingInput || _plan.amountIn > type(uint128).max
+                || _plan.minimumUSDC == 0
+        ) revert InvalidAmount();
+        if (block.timestamp < contribution.nextAttemptAt) revert ConversionNotEligible();
+        if (_plan.deadline < block.timestamp || _plan.deadline - block.timestamp > safeguards.maxDeadlineDelay) {
+            revert AssetConversion.InvalidDeadline();
+        }
+        AssetConversion.Request memory request =
+            AssetConversion.Request(contribution.asset, usdc, address(0), _plan.amountIn, _plan.deadline);
+        uint256 minimum = RoutedConversion.minimumOutput(
+            _routing, request, conversionIntegration.factory, safeguards, _plan.minimumUSDC
+        );
+        if (_plan.fallbackRoute.backend == RoutedConversion.Backend.OneInch) {
+            revert RoutedConversion.UnsupportedBackend();
+        }
+        RoutedConversion.validate(_routing, _plan.primary, contribution.asset, usdc, _plan.amountIn, minimum);
+        bool hasFallback = _plan.fallbackRoute.backend != RoutedConversion.Backend.None;
+        if (hasFallback) {
+            RoutedConversion.validate(_routing, _plan.fallbackRoute, contribution.asset, usdc, _plan.amountIn, minimum);
+        }
+        uint256 executionGas = safeguards.executionGasLimit;
+        uint256 attempts = hasFallback ? 2 : 1;
+        if (gasleft() < attempts * (executionGas + executionGas / 63 + 30_000) + 150_000) {
+            revert InsufficientExecutionGas();
+        }
+        try this.executeRoutedSwap{gas: executionGas}(_plan.primary, request, minimum) returns (uint256 proceeds) {
+            _settleRouted(_plan, proceeds, _plan.primary.backend, false);
+            return true;
+        } catch {
+            emit RouteAttemptFailed(_plan.contributionId, _plan.primary.backend);
+        }
+        if (hasFallback) {
+            try this.executeRoutedSwap{gas: executionGas}(_plan.fallbackRoute, request, minimum) returns (
+                uint256 proceeds
+            ) {
+                _settleRouted(_plan, proceeds, _plan.fallbackRoute.backend, true);
+                return true;
+            } catch {
+                emit RouteAttemptFailed(_plan.contributionId, _plan.fallbackRoute.backend);
+            }
+        }
+        contribution.nextAttemptAt = block.timestamp + safeguards.retryDelay;
+        failedAttempts[_plan.contributionId]++;
+        emit ConversionFailed(_plan.contributionId, contribution.nextAttemptAt);
+        return false;
+    }
+
+    /// @notice Executes a route inside the outer attempt's rollback boundary.
+    /// @param _route Validated backend payload.
+    /// @param _request Input-bound portion and deadline.
+    /// @param _minimum Common TWAP/impact/plan floor; it cannot be reduced by fallback.
+    /// @return Measured USDC proceeds.
+    function executeRoutedSwap(
+        RoutedConversion.Route calldata _route,
+        AssetConversion.Request calldata _request,
+        uint256 _minimum
+    ) external returns (uint256) {
+        if (msg.sender != address(this)) revert OnlySelf();
+        return RoutedConversion.execute(_routing, _route, conversionIntegration, safeguards, _request, _minimum);
+    }
+
+    /// @dev Credits a settled routed portion exactly once and leaves any remainder immediately eligible.
+    /// @param _plan Input-bound conversion plan.
+    /// @param _proceeds Measured USDC settlement.
+    /// @param _backend Successful backend.
+    /// @param _fallback Whether the second candidate succeeded.
+    function _settleRouted(
+        RoutedConversion.Plan calldata _plan,
+        uint256 _proceeds,
+        RoutedConversion.Backend _backend,
+        bool _fallback
+    ) private {
+        Contribution storage contribution = contributions[_plan.contributionId];
+        contribution.remainingInput -= _plan.amountIn;
+        contribution.cumulativeUSDC += _proceeds;
+        contribution.nextAttemptAt = contribution.remainingInput == 0 ? 0 : block.timestamp;
+        if (contribution.remainingInput == 0) contribution.status = Status.Converted;
+        pendingBalances[contribution.asset] -= _plan.amountIn;
+        availableUSDC += _proceeds;
+        emit ContributionConverted(
+            _plan.contributionId, contribution.asset, _plan.amountIn, _proceeds, contribution.remainingInput
+        );
+        emit RouteSettled(_plan.contributionId, _backend, _fallback);
     }
 
     /// @notice Registers an immutable grant payment ticket without reserving USDC.

@@ -9,13 +9,13 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 - For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}()`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded as pending under the WETH asset address, and emits the same `ContributionReceived` event.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
 
-Direct Uniswap V3 conversion to USDC is implemented through the imported internal `AssetConversion` library, with partial settlement, market safeguards, bounded allowances, and failed-attempt cooldowns. Conversion starts paused and requires Foundation Safe configuration. See [CONVERSION.md](docs/CONVERSION.md) for setup, supported interfaces, and test commands.
+Routed conversion supports constrained 1inch Classic Swap and typed Uniswap V2/V3/V4 paths, independent governance-selected TWAP references, and gas-bounded Uniswap fallback. A statically linked `RoutedConversion` library keeps treasury and library bytecode within Ethereum's deployment limits. See [ROUTING.md](docs/ROUTING.md) for setup, executor/hook trust boundaries, supported ABI versions, and the read-only quote planner / opt-in worker. [CONVERSION.md](docs/CONVERSION.md) documents the legacy single-pool mode, which is disabled once routed mode is configured.
 
-Onchain tickets are implemented with Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable payment details and do not reserve funds. See [TICKETS.md](docs/TICKETS.md) for lifecycle, events, and the 100% production coverage check.
+Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
 
-Multi-hop routing, offchain automation, and the full repair workflow are still pending. See [SPEC.md](docs/SPEC.md) for the full implementation plan. The vendored OpenZeppelin dependency subset and provenance are documented in `lib/openzeppelin-contracts/README.md`.
+The generic 1inch backend requires reviewed, code-pinned executors; it does not prove every opaque underlying hop follows an AMM-only policy. V4 supports bounded ERC-20 paths and reviewed/no hooks, not native-currency-zero paths or unrestricted commands. No contracts or workers are deployed by this repository change. Production configuration, live API credential checks, monitoring and independent security review remain necessary. The full repair registry is still pending. See [SPEC.md](docs/SPEC.md) for the implementation plan.
 
-Run intake tests with `forge test --offline -vv` when all compiler dependencies are already cached.
+Run Solidity tests with `forge test --offline -vv`. Install the pinned planner dependency using `npm ci --ignore-scripts`, then run `npm run test:routing`. Solidity production coverage is enforced at 100% for lines, statements, branches and functions.
 
 ## Foundry
 

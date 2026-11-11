@@ -3,7 +3,7 @@ pragma solidity ^0.8.20;
 
 import {IERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
-import {TickMath} from "../../lib/uniswap-math/TickMath.sol";
+import {PriceReference} from "./PriceReference.sol";
 import {FullMath} from "../../lib/uniswap-math/FullMath.sol";
 import {IV3Router, IV3Quoter, IV3Factory, IV3Pool} from "../interfaces/IUniswapV3.sol";
 
@@ -210,27 +210,7 @@ library AssetConversion {
     /// @param _safeguards TWAP lookback in seconds and minimum liquidity in V3 liquidity units.
     /// @return TWAP-derived sqrt price encoded as Q64.96.
     function _reference(IV3Pool _pool, Safeguards memory _safeguards) private view returns (uint160) {
-        uint32[] memory windows = new uint32[](2);
-        windows[0] = _safeguards.twapWindow;
-        (int56[] memory ticks, uint160[] memory secondsPerLiquidity) = _pool.observe(windows);
-        if (ticks.length != 2 || secondsPerLiquidity.length != 2) revert InvalidReference();
-        int56 delta;
-        uint160 liquidityDelta;
-        // Uniswap oracle cumulatives intentionally wrap at their fixed-width boundaries.
-        unchecked {
-            delta = ticks[1] - ticks[0];
-            liquidityDelta = secondsPerLiquidity[1] - secondsPerLiquidity[0];
-        }
-        if (liquidityDelta == 0) revert InvalidReference();
-        int56 window = int56(uint56(_safeguards.twapWindow));
-        int56 mean = delta / window;
-        if (delta < 0 && delta % window != 0) mean--;
-        if (mean < -887272 || mean > 887272) revert InvalidReference();
-        uint256 meanLiquidity = (uint192(_safeguards.twapWindow) * type(uint160).max) / (uint192(liquidityDelta) << 32);
-        if (meanLiquidity < _safeguards.minLiquidity) revert InsufficientLiquidity();
-        // The explicit tick bounds above fit within int24.
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return TickMath.getSqrtPriceAtTick(int24(mean));
+        return PriceReference.sqrtPrice(_pool, _safeguards.twapWindow, _safeguards.minLiquidity);
     }
 
     /// @dev Reverts with ReferenceDeviation if absolute output deviation exceeds the allowed fraction.
@@ -255,16 +235,6 @@ library AssetConversion {
         pure
         returns (uint256)
     {
-        if (_sqrtPriceX96 == 0) revert InvalidReference();
-        if (_sqrtPriceX96 <= type(uint128).max) {
-            uint256 ratio = uint256(_sqrtPriceX96) * _sqrtPriceX96;
-            return _zeroForOne
-                ? FullMath.mulDiv(ratio, _inputAmount, 1 << 192)
-                : FullMath.mulDiv(1 << 192, _inputAmount, ratio);
-        }
-        uint256 ratioX128 = FullMath.mulDiv(_sqrtPriceX96, _sqrtPriceX96, 1 << 64);
-        return _zeroForOne
-            ? FullMath.mulDiv(ratioX128, _inputAmount, 1 << 128)
-            : FullMath.mulDiv(1 << 128, _inputAmount, ratioX128);
+        return PriceReference.quoteAtSqrt(_sqrtPriceX96, _inputAmount, _zeroForOne);
     }
 }

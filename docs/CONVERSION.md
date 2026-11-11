@@ -1,4 +1,6 @@
-# Asset conversion to USDC
+# Asset conversion to USDC (legacy single-pool mode)
+
+The current multi-venue implementation is documented in [ROUTING.md](ROUTING.md). This page describes legacy compatibility before routed endpoints are configured. Configuring routed mode disables the legacy attempt entry point to prevent bypassing its independent oracle policy. The original internally inlined library remains for that mode; routed execution uses a statically linked library.
 
 ## Implemented scope
 

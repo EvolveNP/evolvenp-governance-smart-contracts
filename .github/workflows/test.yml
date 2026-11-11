@@ -28,6 +28,17 @@ jobs:
       - name: Show Forge version
         run: forge --version
 
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Test routing planner
+        run: |
+          npm ci --ignore-scripts
+          npm run test:routing
+
       - name: Run Forge fmt
         run: forge fmt --check
 

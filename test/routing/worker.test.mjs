@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ZeroAddress } from 'ethers';
+import { planContribution } from '../../script/routing/cli.mjs';
+import { BACKEND } from '../../script/routing/planner.mjs';
+
+const address=number=>'0x'+number.toString(16).padStart(40,'0');
+
+function fixture() {
+  const quotes=[],simulations=[];
+  const contribution={id:1n,asset:address(1),remainingInput:1000n,status:0n,nextAttemptAt:0n};
+  const context={
+    config:{feeTiers:[500],maxCandidates:2,maxPortionChecks:3},operator:address(2),address:address(3),
+    integration:{v2Factory:address(4),v4Quoter:address(5),oneInchRouter:address(6)},
+    provider:{getBlock:async()=>({timestamp:10000}),getFeeData:async()=>({gasPrice:0n})},
+    treasury:{
+      contributions:async()=>contribution,conversionPaused:async()=>false,
+      safeguards:async()=>({slippage:10n**16n,maxDeadlineDelay:120n,executionGasLimit:1500000n}),
+      assetAllowed:async()=>true,conversionIntegration:async()=>({quoter:address(7)}),
+      usdc:async()=>address(8),weth:async()=>address(9),
+      attemptRoutedConversion:{staticCall:async(plan,options)=>{simulations.push({plan,options});return true;}},
+    },
+    contractFactory:(target)=>{
+      if(target===address(7))return {
+        quoteExactInputSingle:{staticCall:async()=>[3000_000000n]},
+        quoteExactInput:{staticCall:async(path,amount)=>{quotes.push(amount);return [amount*99n/100n,[],[],100000n];}},
+      };
+      if(target===address(4))return {getPair:async()=>ZeroAddress};
+      if(target===address(5))return {};
+      throw new Error('Unexpected contract access');
+    },
+  };
+  return {context,contribution,quotes,simulations};
+}
+
+test('worker plans native execution without an API key and simulates as the authorized operator',async()=>{
+  const {context,simulations}=fixture();
+  const result=await planContribution(1n,context);
+  assert.equal(result.plan.primary.backend,BACKEND.V3);
+  assert.equal(result.plan.minimumUSDC,980n);
+  assert.equal(simulations[0].options.from,context.operator);
+  assert.equal(result.plan.deadline,10060n);
+});
+
+test('worker reduces unsafe portions with fresh quotes and bounded work',async()=>{
+  const {context,quotes}=fixture();
+  context.treasury.attemptRoutedConversion.staticCall=async plan=>plan.amountIn<=500n;
+  const result=await planContribution(1n,context);
+  assert.equal(result.plan.amountIn,500n);
+  assert.deepEqual(quotes,[1000n,500n]);
+  context.config.maxPortionChecks=1;
+  assert.equal(await planContribution(1n,context),null);
+});
+
+test('unsupported 1inch calldata is dropped while independent native routing remains available',async()=>{
+  const {context}=fixture();
+  context.apiKey='test-key';context.config.oneInchProtocols=['UNISWAP_V3'];
+  const requests=[];
+  context.fetcher=async url=>{
+    requests.push(new URL(url).pathname);
+    return {ok:true,json:async()=>url.includes('/quote?')?{dstAmount:'2000',gas:'100000'}
+      :{tx:{to:context.integration.oneInchRouter,value:'0',data:'0x12345678'}}};
+  };
+  const result=await planContribution(1n,context);
+  assert.equal(result.plan.primary.backend,BACKEND.V3);
+  assert.equal(requests.length,2);
+});
+
+test('API outage cannot prevent a native plan',async()=>{
+  const {context}=fixture();context.apiKey='test-key';context.config.oneInchProtocols=['UNISWAP_V3'];
+  context.fetcher=async()=>({ok:false,status:503});
+  assert.equal((await planContribution(1n,context)).plan.primary.backend,BACKEND.V3);
+});
+
+test('worker skips completed, paused, disabled, and cooldown contributions',async()=>{
+  const {context,contribution}=fixture();
+  contribution.status=1n;assert.equal(await planContribution(1n,context),null);contribution.status=0n;
+  contribution.nextAttemptAt=20000n;assert.equal(await planContribution(1n,context),null);contribution.nextAttemptAt=0n;
+  context.treasury.conversionPaused=async()=>true;assert.equal(await planContribution(1n,context),null);
+  context.treasury.conversionPaused=async()=>false;context.treasury.assetAllowed=async()=>false;
+  assert.equal(await planContribution(1n,context),null);
+});

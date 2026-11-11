@@ -1,0 +1,16 @@
+{
+  "treasury": "0x0000000000000000000000000000000000000000",
+  "operator": "0x0000000000000000000000000000000000000000",
+  "feeTiers": [100, 500, 3000, 10000],
+  "intermediates": ["0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"],
+  "oneInchProtocols": ["UNISWAP_V3"],
+  "v4Paths": [],
+  "maxCandidates": 32,
+  "maxPortionChecks": 8,
+  "gasPriceFeeTier": 500,
+  "deadlineSeconds": 60,
+  "batchSize": 8,
+  "pollMs": 30000,
+  "confirmations": 2,
+  "stateFile": ".routing-state.json"
+}
