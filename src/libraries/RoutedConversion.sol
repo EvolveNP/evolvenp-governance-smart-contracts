@@ -4,7 +4,7 @@ pragma solidity ^0.8.20;
 import {IERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 import {FullMath} from "../../lib/uniswap-math/FullMath.sol";
-import {IV3Factory, IV3Pool} from "../interfaces/IUniswapV3.sol";
+import {IV3Factory, IV3Pool, IV3Quoter} from "../interfaces/IUniswapV3.sol";
 import {
     IOneInchRouter,
     IUniversalRouter,
@@ -41,6 +41,8 @@ library RoutedConversion {
         address v2Factory;
         address v4StateView;
         address v4Quoter;
+        address v3Quoter;
+        address v3Factory;
     }
 
     struct Policy {
@@ -91,16 +93,21 @@ library RoutedConversion {
     /// @param _policy Treasury routing policy storage.
     /// @param _integration Reviewed router, factory and V4 lens/quoter addresses.
     function configure(Policy storage _policy, Integration calldata _integration) public {
-        address[5] memory endpoints = [
+        address[7] memory endpoints = [
             _integration.oneInchRouter,
             _integration.universalRouter,
             _integration.v2Factory,
             _integration.v4StateView,
-            _integration.v4Quoter
+            _integration.v4Quoter,
+            _integration.v3Quoter,
+            _integration.v3Factory
         ];
         for (uint256 index; index < endpoints.length; ++index) {
             if (endpoints[index].code.length == 0) revert InvalidRoutingConfiguration();
             _policy.endpointHashes[endpoints[index]] = endpoints[index].codehash;
+        }
+        if (IV3Quoter(_integration.v3Quoter).factory() != _integration.v3Factory) {
+            revert InvalidRoutingConfiguration();
         }
         address manager = IUniversalRouter(_integration.universalRouter).poolManager();
         if (
@@ -130,37 +137,33 @@ library RoutedConversion {
     /// @param _policy Treasury policy storage.
     /// @param _asset Expected input token.
     /// @param _usdc Fixed USDC output.
-    /// @param _factory Canonical V3 factory.
     /// @param _path Bounded execution-independent reference path.
-    function setReference(
-        Policy storage _policy,
-        address _asset,
-        address _usdc,
-        address _factory,
-        PriceReference.Path calldata _path
-    ) public {
-        PriceReference.validate(_path, _factory, _asset, _usdc);
+    function setReference(Policy storage _policy, address _asset, address _usdc, PriceReference.Path calldata _path)
+        public
+    {
+        _assertEndpoint(_policy, _policy.integration.v3Factory);
+        PriceReference.validate(_path, _policy.integration.v3Factory, _asset, _usdc);
         _policy.references[_asset] = _path;
     }
 
     /// @notice Computes the common minimum independently of either execution candidate.
     /// @param _policy Fixed reference configuration.
     /// @param _request Input token, fixed USDC, and exact portion.
-    /// @param _factory Canonical V3 reference factory.
     /// @param _limits Shared TWAP, liquidity, impact and deviation limits.
     /// @param _planMinimum Caller-specified minimum, which may only tighten oracle floors.
     /// @return minimum Shared floor that primary and fallback must both satisfy.
     function minimumOutput(
         Policy storage _policy,
         AssetConversion.Request memory _request,
-        address _factory,
         AssetConversion.Safeguards memory _limits,
         uint256 _planMinimum
     ) public view returns (uint256 minimum) {
+        address factory = _policy.integration.v3Factory;
+        _assertEndpoint(_policy, factory);
         PriceReference.Path memory path = _policy.references[_request.asset];
-        PriceReference.validate(path, _factory, _request.asset, _request.usdc);
+        PriceReference.validate(path, factory, _request.asset, _request.usdc);
         uint256 referenceOut = PriceReference.quote(
-            path, _factory, _request.amountIn, _limits.twapWindow, _limits.minLiquidity, _limits.maxDeviation
+            path, factory, _request.amountIn, _limits.twapWindow, _limits.minLiquidity, _limits.maxDeviation
         );
         minimum = referenceOut - FullMath.mulDiv(referenceOut, _limits.maxDeviation, SCALE);
         uint256 impactFloor = referenceOut - FullMath.mulDiv(referenceOut, _limits.maxPriceImpact, SCALE);
@@ -198,7 +201,6 @@ library RoutedConversion {
     /// @notice Executes one atomic route and verifies exact input consumption plus measured USDC proceeds.
     /// @param _policy Treasury policy storage.
     /// @param _route Validated candidate.
-    /// @param _v3Integration V3 factory and QuoterV2 endpoints.
     /// @param _limits Shared 18-decimal percentages and liquidity limits.
     /// @param _request Input, USDC, amount and deadline.
     /// @param _minimum Independently determined output floor common to primary and fallback.
@@ -206,7 +208,6 @@ library RoutedConversion {
     function execute(
         Policy storage _policy,
         Route calldata _route,
-        AssetConversion.Integration memory _v3Integration,
         AssetConversion.Safeguards memory _limits,
         AssetConversion.Request memory _request,
         uint256 _minimum
@@ -222,7 +223,7 @@ library RoutedConversion {
         if (_route.backend == Backend.OneInch) {
             _executeOneInch(_policy, _route.data, _request, _minimum, outputBefore);
         } else {
-            _executeUniswap(_policy, _route, _v3Integration, _limits, _request, _minimum);
+            _executeUniswap(_policy, _route, _limits, _request, _minimum);
         }
         uint256 inputAfter = input.balanceOf(address(this));
         uint256 outputAfter = output.balanceOf(address(this));
@@ -262,20 +263,18 @@ library RoutedConversion {
     /// @dev Builds one swap command, with canonical settlement actions for V4, and verifies no new input dust remains.
     /// @param _policy Governance policy.
     /// @param _route Candidate path and protocol.
-    /// @param _v3Integration V3 factory and QuoterV2.
     /// @param _limits Shared limits.
     /// @param _request Input-bound conversion details.
     /// @param _minimum Common output floor.
     function _executeUniswap(
         Policy storage _policy,
         Route calldata _route,
-        AssetConversion.Integration memory _v3Integration,
         AssetConversion.Safeguards memory _limits,
         AssetConversion.Request memory _request,
         uint256 _minimum
     ) private {
         uint256 outputBefore = IERC20(_request.usdc).balanceOf(address(this));
-        NativeSwap memory swap = _buildSwap(_policy, _route, _v3Integration, _limits, _request, _minimum);
+        NativeSwap memory swap = _buildSwap(_policy, _route, _limits, _request, _minimum);
         address router = _policy.integration.universalRouter;
         IERC20 input = IERC20(_request.asset);
         uint256 routerBalance = input.balanceOf(router);
@@ -290,7 +289,6 @@ library RoutedConversion {
     /// @dev Quotes a typed path and constructs only the supported Universal Router command/action sequence.
     /// @param _policy Endpoint policy.
     /// @param _route Candidate protocol and path.
-    /// @param _v3Integration V3 factory and quoter.
     /// @param _limits Shared quote-slippage and liquidity limits.
     /// @param _request Input-bound amount and output.
     /// @param _minimum Common output floor.
@@ -298,7 +296,6 @@ library RoutedConversion {
     function _buildSwap(
         Policy storage _policy,
         Route calldata _route,
-        AssetConversion.Integration memory _v3Integration,
         AssetConversion.Safeguards memory _limits,
         AssetConversion.Request memory _request,
         uint256 _minimum
@@ -312,8 +309,9 @@ library RoutedConversion {
             quote = _v2Quote(path, _policy.integration.v2Factory, _request.amountIn, _limits.minLiquidity);
             swap.commands = hex"08";
         } else if (_route.backend == Backend.UniswapV3) {
-            packedPath = _v3Path(path, _v3Integration.factory, _limits.minLiquidity);
-            (quote,,,) = IV3PathQuoter(_v3Integration.quoter).quoteExactInput(packedPath, _request.amountIn);
+            _assertEndpoint(_policy, _policy.integration.v3Quoter);
+            packedPath = _v3Path(path, _policy.integration.v3Factory, _limits.minLiquidity);
+            (quote,,,) = IV3PathQuoter(_policy.integration.v3Quoter).quoteExactInput(packedPath, _request.amountIn);
             swap.commands = hex"00";
         } else {
             _assertEndpoint(_policy, _policy.integration.v4StateView);

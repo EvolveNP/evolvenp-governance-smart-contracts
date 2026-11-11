@@ -11,12 +11,12 @@ function fixture() {
   const contribution={id:1n,asset:address(1),remainingInput:1000n,status:0n,nextAttemptAt:0n};
   const context={
     config:{feeTiers:[500],maxCandidates:2,maxPortionChecks:3},operator:address(2),address:address(3),
-    integration:{v2Factory:address(4),v4Quoter:address(5),oneInchRouter:address(6)},
+    integration:{v3Quoter:address(7),v2Factory:address(4),v4Quoter:address(5),oneInchRouter:address(6)},
     provider:{getBlock:async()=>({timestamp:10000}),getFeeData:async()=>({gasPrice:0n})},
     treasury:{
       contributions:async()=>contribution,conversionPaused:async()=>false,
       safeguards:async()=>({slippage:10n**16n,maxDeadlineDelay:120n,executionGasLimit:1500000n}),
-      assetAllowed:async()=>true,conversionIntegration:async()=>({quoter:address(7)}),
+      assetAllowed:async()=>true,
       usdc:async()=>address(8),weth:async()=>address(9),
       attemptRoutedConversion:{staticCall:async(plan,options)=>{simulations.push({plan,options});return true;}},
     },

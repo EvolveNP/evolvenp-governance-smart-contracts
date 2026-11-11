@@ -15,7 +15,7 @@ Contribution intake, ticket payment, and contribution accounting remain at the t
 
 The expanded implementation cannot fit in one internally inlined application: the initial unlinked build exceeded EIP-170's 24,576-byte runtime limit. `RoutedConversion` therefore uses **statically linked public Solidity library functions**, while `PriceReference` and `OneInchConversion` are internal libraries. This explicitly extends the original single-deployment design. Deploy and review the linked library before linking/deploying the treasury. The compiled link address is immutable; neither operators nor governance can replace it in an existing treasury. Library functions execute against treasury storage through compiler-generated delegatecalls; the treasury still holds all funds and enforces authorization/reentrancy checks. There is no arbitrary delegatecall entry point or developer withdrawal role.
 
-The optimized treasury runtime is 13,895 bytes and the linked library runtime is 19,338 bytes with Solidity 0.8.27, optimizer runs 200. Record the library address, code hash, treasury link references, compiler settings, endpoint addresses and network in the deployment manifest. A changed library requires a newly linked treasury deployment, not an operator configuration update.
+The optimized treasury runtime is 13,120 bytes and the linked library runtime is 19,634 bytes with Solidity 0.8.27, optimizer runs 200. Record the library address, code hash, treasury link references, compiler settings, endpoint addresses and network in the deployment manifest. A changed library requires a newly linked treasury deployment, not an operator configuration update.
 
 Every conversion enters through `attemptRoutedConversion`. A standalone Uniswap swap uses Uniswap as its primary backend and sets the fallback backend to `None`. Both candidates run through the self-only `executeRoutedSwap` helper.
 
@@ -23,12 +23,11 @@ Every conversion enters through `attemptRoutedConversion`. A standalone Uniswap 
 
 Perform these calls through the fixed Foundation governance address while conversions are paused:
 
-1. Configure `setConversionIntegration((quoter, factory))` with the reviewed QuoterV2 and canonical V3 factory.
-2. Configure shared safeguards with `setSafeguards`. Percentages remain `uint256` fractions scaled to `1e18 = 100%`; token amounts remain token base units.
-3. Call `setRoutingIntegration` with `(oneInchRouter, universalRouter, v2Factory, v4StateView, v4Quoter)`. All endpoints must contain code. Router/lens/quoter must report the same nonzero deployed V4 PoolManager. Runtime hashes are recorded and verified when each endpoint is used.
-4. Call `setRoutingPermission(kind, target, allowed)`. Kinds are `Intermediate = 0`, `OneInchExecutor = 1`, `V4Hook = 2`. Intermediates permit token paths; executor/hook permissions pin current runtime hashes. No hook is allowed by default except the no-hook address. Permission changes require pause.
-5. For every accepted non-USDC asset, call `setPriceReference(asset, Path(tokens, fees))`. References must start with that asset, end with fixed USDC, contain no repeated tokens, and use one to three canonical V3 pools. This reference is chosen by governance, not supplied by the operator's execution plan. Unconfigured or invalid references block all venues.
-6. Enable input assets and the submitting operator through existing setters, review the configuration, and unpause.
+1. Configure shared safeguards with `setSafeguards`. Percentages remain `uint256` fractions scaled to `1e18 = 100%`; token amounts remain token base units.
+2. Call `setRoutingIntegration` with `(oneInchRouter, universalRouter, v2Factory, v4StateView, v4Quoter, v3Quoter, v3Factory)`. All endpoints must contain code. The V3 quoter must report the configured V3 factory. Router/lens/quoter must report the same nonzero deployed V4 PoolManager. Runtime hashes are recorded and verified when each endpoint is used.
+3. Call `setRoutingPermission(kind, target, allowed)`. Kinds are `Intermediate = 0`, `OneInchExecutor = 1`, `V4Hook = 2`. Intermediates permit token paths; executor/hook permissions pin current runtime hashes. No hook is allowed by default except the no-hook address. Permission changes require pause.
+4. For every accepted non-USDC asset, call `setPriceReference(asset, Path(tokens, fees))`. References must start with that asset, end with fixed USDC, contain no repeated tokens, and use one to three canonical V3 pools. This reference is chosen by governance, not supplied by the operator's execution plan. Unconfigured or invalid references block all venues.
+5. Enable input assets and the submitting operator through existing setters, review the configuration, and unpause.
 
 `getRoutingIntegration`, `getPriceReference`, and `routingPermission` support verification/discovery. Endpoints must match the Universal Router's deployed immutable V2/V3 factory settings: those internal immutables have no public factory getter, so verify deployment source/metadata as part of endpoint review. Matching V4 manager getters alone does not establish endpoint authenticity. Runtime hashes do not detect implementation changes behind a proxy; use reviewed immutable endpoints/executors/hooks or explicitly account for their upgrade governance.
 
@@ -125,4 +124,4 @@ python3 script/check_coverage.py .coverage/summary.txt
 
 Optional real-contract fork tests use `MAINNET_RPC_URL` and `MAINNET_FORK_BLOCK`. At block `26_384_001`, tests passed against deployed 1inch V6, original Universal Router, V2/V3 pools and hookless V4 USDT/USDC liquidity. The 1inch fork test uses a test-only reviewed executor that routes through real V3; this verifies the real generic router ABI and settlement, not a live commercial-API route program. API envelopes, unavailable providers, unsupported selectors, gas-adjusted selection and portion reduction have isolated Node tests. Live API route validation still requires your credential and selected reviewed executors.
 
-Local verification passed 101 Solidity tests and 13 Node tests. Foundry measured 100% production coverage across all five source files, including 115/115 branches. Formatting and optimized runtime-size checks passed. The optional mainnet fork suite was skipped in this run.
+Local verification passed 102 Solidity tests and 13 Node tests. Foundry measured 100% production coverage across all five source files, including 114/114 branches. Formatting and optimized runtime-size checks passed. The optional mainnet fork suite was skipped in this run.

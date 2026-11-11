@@ -45,7 +45,6 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     event TicketCancelled(uint256 indexed ticketId);
     event GrantPaid(uint256 indexed ticketId, address indexed recipient, uint256 amount);
 
-    AssetConversion.Integration public conversionIntegration;
     AssetConversion.Safeguards public safeguards;
     bool public conversionPaused = true;
     mapping(address => bool) public conversionOperators;
@@ -65,7 +64,6 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     error OnlySelf();
     error InsufficientExecutionGas();
 
-    event ConversionIntegrationUpdated(address indexed quoter, address indexed factory);
     event SafeguardsUpdated(AssetConversion.Safeguards safeguards);
     event ConversionOperatorUpdated(address indexed operator, bool allowed);
     event ConversionPauseUpdated(bool paused);
@@ -205,17 +203,6 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         emit AssetAllowlistUpdated(token, allowed);
     }
 
-    /// @notice Configures the V3 QuoterV2 and reference factory.
-    /// @dev Foundation only and requires conversions to be paused. Endpoints must have code and the
-    /// quoter must report the configured factory.
-    /// @param integration Reviewed V3 QuoterV2 and factory configuration.
-    function setConversionIntegration(AssetConversion.Integration calldata integration) external onlyByFoundation {
-        if (!conversionPaused) revert ConversionUnavailable();
-        AssetConversion.validateIntegration(integration);
-        conversionIntegration = integration;
-        emit ConversionIntegrationUpdated(integration.quoter, integration.factory);
-    }
-
     /// @notice Updates shared conversion limits after validating their ranges.
     /// @dev Foundation only. Percentage fields use 1e18 = 100% and must be below 1e18. Other required
     /// limits must be positive; execution gas must be between 100,000 and 5,000,000 inclusive.
@@ -242,12 +229,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     /// Pending contributions, accounting, routing configuration, and operator permissions are preserved.
     /// @param paused True to stop conversions; false to resume configured conversions.
     function setConversionPaused(bool paused) external onlyByFoundation {
-        if (
-            !paused
-                && (conversionIntegration.factory == address(0)
-                    || safeguards.twapWindow == 0
-                    || _routing.integration.universalRouter == address(0))
-        ) {
+        if (!paused && (safeguards.twapWindow == 0 || _routing.integration.universalRouter == address(0))) {
             revert ConversionUnavailable();
         }
         conversionPaused = paused;
@@ -280,7 +262,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     /// @param _path Governance-selected V3 tokens and fee tiers, limited to three hops.
     function setPriceReference(address _asset, PriceReference.Path calldata _path) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
-        RoutedConversion.setReference(_routing, _asset, usdc, conversionIntegration.factory, _path);
+        RoutedConversion.setReference(_routing, _asset, usdc, _path);
         emit PriceReferenceUpdated(_asset, _path.tokens, _path.fees);
     }
 
@@ -336,9 +318,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         }
         AssetConversion.Request memory request =
             AssetConversion.Request(contribution.asset, usdc, _plan.amountIn, _plan.deadline);
-        uint256 minimum = RoutedConversion.minimumOutput(
-            _routing, request, conversionIntegration.factory, safeguards, _plan.minimumUSDC
-        );
+        uint256 minimum = RoutedConversion.minimumOutput(_routing, request, safeguards, _plan.minimumUSDC);
         if (_plan.fallbackRoute.backend == RoutedConversion.Backend.OneInch) {
             revert RoutedConversion.UnsupportedBackend();
         }
@@ -385,7 +365,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         uint256 _minimum
     ) external returns (uint256) {
         if (msg.sender != address(this)) revert OnlySelf();
-        return RoutedConversion.execute(_routing, _route, conversionIntegration, safeguards, _request, _minimum);
+        return RoutedConversion.execute(_routing, _route, safeguards, _request, _minimum);
     }
 
     /// @dev Credits a settled routed portion exactly once and leaves any remainder immediately eligible.

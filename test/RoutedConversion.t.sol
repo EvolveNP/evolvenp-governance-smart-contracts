@@ -241,9 +241,8 @@ contract RoutingDefenseHarness {
 
     function invalidPortion(RoutedConversion.Route calldata _route) external returns (uint256) {
         AssetConversion.Request memory request;
-        AssetConversion.Integration memory integration;
         AssetConversion.Safeguards memory limits;
-        return RoutedConversion.execute(policy, _route, integration, limits, request, 1);
+        return RoutedConversion.execute(policy, _route, limits, request, 1);
     }
 }
 
@@ -292,13 +291,18 @@ contract RoutedConversionTest is Test {
         stateView = new RoutingV4View(address(manager));
         v4Quoter = new RoutingV4Quoter(address(manager));
         integration = RoutedConversion.Integration(
-            address(oneInch), address(universal), address(v2Factory), address(stateView), address(v4Quoter)
+            address(oneInch),
+            address(universal),
+            address(v2Factory),
+            address(stateView),
+            address(v4Quoter),
+            address(quoter),
+            address(factory)
         );
         limits = AssetConversion.Safeguards(1e16, 2e16, 5e16, 1800, 120, 3600, 1500000, 1e12);
         vm.startPrank(safe);
         treasury.setAssetAllowed(address(token), true);
         treasury.setAssetAllowed(address(usdc), true);
-        treasury.setConversionIntegration(AssetConversion.Integration(address(quoter), address(factory)));
         treasury.setSafeguards(limits);
         treasury.setConversionOperator(operator, true);
         treasury.setRoutingIntegration(integration);
@@ -526,6 +530,8 @@ contract RoutedConversionTest is Test {
 
     function test_ConfigurationGettersAndPermissions() public {
         assertEq(treasury.getRoutingIntegration().oneInchRouter, address(oneInch));
+        assertEq(treasury.getRoutingIntegration().v3Quoter, address(quoter));
+        assertEq(treasury.getRoutingIntegration().v3Factory, address(factory));
         assertEq(treasury.getPriceReference(address(token)).tokens[0], address(token));
         assertEq(
             treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(bridge)), bytes32(uint256(1))
@@ -943,23 +949,30 @@ contract RoutedConversionTest is Test {
     function test_CannotResumeWithoutRoutedEndpoints() public {
         FoundationGrantTreasury fresh = new FoundationGrantTreasury(safe, address(usdc), address(weth));
         vm.startPrank(safe);
-        fresh.setConversionIntegration(AssetConversion.Integration(address(quoter), address(factory)));
         fresh.setSafeguards(limits);
         vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
         fresh.setConversionPaused(false);
         vm.stopPrank();
     }
 
-    function test_V3ConfigurationRequiresPauseAndMatchingFactory() public {
+    function test_V3ConfigurationRejectsMismatchedQuoterFactory() public {
         vm.startPrank(safe);
-        AssetConversion.Integration memory endpoints = AssetConversion.Integration(address(quoter), address(factory));
-        vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
-        treasury.setConversionIntegration(endpoints);
         treasury.setConversionPaused(true);
-        endpoints.factory = address(new ConversionFactory());
-        vm.expectRevert(AssetConversion.InvalidConfiguration.selector);
-        treasury.setConversionIntegration(endpoints);
+        integration.v3Factory = address(new ConversionFactory());
+        vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
+        treasury.setRoutingIntegration(integration);
         vm.stopPrank();
+    }
+
+    function test_V3EndpointCodeChangesBlockReferenceAndQuote() public {
+        uint256 snapshot = vm.snapshotState();
+        vm.etch(address(quoter), hex"60006000fd");
+        assertFalse(_attempt(_plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None)));
+        assertTrue(vm.revertToState(snapshot));
+
+        vm.etch(address(factory), hex"60006000fd");
+        vm.expectRevert(RoutedConversion.EndpointChanged.selector);
+        _attempt(_plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None));
     }
 
     function test_RejectsInvalidSafeguardsAndZeroOperator() public {
