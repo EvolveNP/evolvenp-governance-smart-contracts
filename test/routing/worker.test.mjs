@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, ZeroAddress } from 'ethers';
-import { planContribution } from '../../script/routing/cli.mjs';
+import { Interface, Wallet, ZeroAddress } from 'ethers';
+import { planContribution, planIntake } from '../../script/routing/cli.mjs';
 import { BACKEND } from '../../script/routing/planner.mjs';
 
 const address=number=>'0x'+number.toString(16).padStart(40,'0');
@@ -76,6 +76,49 @@ test('worker selects a 1inch executor without a permission lookup', async () => 
   assert.equal(result.plan.primary.data, data);
   assert.equal(result.plan.fallbackRoute.backend, BACKEND.V3);
   assert.equal(simulations.length, 1);
+});
+
+test('intake planner signs and simulates the best supported quote before an ID exists', async () => {
+  const { context, contribution } = fixture();
+  const signer = Wallet.createRandom();
+  const donor = address(11);
+  const executor = address(10);
+  context.provider.getNetwork = async () => ({ chainId: 1n });
+  context.treasury.foundationAddress = async () => address(12);
+  context.treasury.conversionOperators = async candidate => candidate === signer.address;
+  context.apiKey = 'test-key';
+  context.config.oneInchProtocols = ['UNISWAP_V3'];
+  const router = new Interface([
+    'function swap(address, (address,address,address,address,uint256,uint256,uint256), bytes)',
+  ]);
+  const data = router.encodeFunctionData('swap', [
+    executor,
+    [contribution.asset, await context.treasury.usdc(), executor, context.address, 1000n, 995n, 0n],
+    '0x',
+  ]);
+  context.fetcher = async url => {
+    if (url.includes('/swap?')) assert.equal(new URL(url).searchParams.get('origin'), donor);
+    return {
+      ok: true,
+      json: async () => url.includes('/quote?')
+        ? { dstAmount: '995', gas: '100000' }
+        : { tx: { to: context.integration.oneInchRouter, value: '0', data } },
+    };
+  };
+  context.treasury.contribute = { staticCall: async (asset, amount, quote, options) => {
+    assert.equal(asset, contribution.asset);
+    assert.equal(amount, 1000n);
+    assert.equal(options.from, donor);
+    assert.equal(quote.plan.contributionId, 0n);
+    assert.equal(quote.signer, signer.address);
+    assert.equal(quote.signature.length, 132);
+    return [2n, true];
+  } };
+
+  const { quote } = await planIntake({ contributor: donor, asset: contribution.asset, amount: 1000n }, context, signer);
+  assert.equal(quote.plan.primary.backend, BACKEND.ONE_INCH);
+  assert.equal(quote.plan.primary.data, data);
+  assert.equal(quote.plan.fallbackRoute.backend, BACKEND.V3);
 });
 
 test('unsupported 1inch calldata is dropped while independent native routing remains available',async()=>{

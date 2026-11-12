@@ -5,12 +5,29 @@ import {IERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/IERC20
 import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {AssetConversion} from "./libraries/AssetConversion.sol";
 import {RoutedConversion} from "./libraries/RoutedConversion.sol";
 
 contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable {
     using SafeERC20 for IERC20;
+
+    uint256 private constant INTAKE_ROUTE_VALIDATION_GAS = 2_500_000;
+    uint256 private constant INTAKE_GAS_RESERVE = 150_000;
+
+    bytes32 private constant INTAKE_DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    bytes32 private constant INTAKE_QUOTE_TYPEHASH = keccak256(
+        "IntakeQuote(address signer,address contributor,address asset,uint256 amount,bytes32 planHash,bytes32 salt)"
+    );
+
+    struct IntakeQuote {
+        address signer;
+        bytes32 salt;
+        RoutedConversion.Plan plan;
+        bytes signature;
+    }
 
     address public foundationAddress;
     address public usdc;
@@ -114,6 +131,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     mapping(address => bool) public assetAllowed;
     mapping(uint256 => Contribution) public contributions;
     mapping(address => uint256) public pendingBalances;
+    mapping(bytes32 => bool) private _usedIntakeQuotes;
 
     error InvalidAddress();
     error OnlyFoundation();
@@ -172,14 +190,23 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// @dev Authorizes UUPS upgrades only from the Foundation governance address.
     function _authorizeUpgrade(address) internal view override onlyByFoundation {}
 
-    /// @notice Receives an allowlisted ERC-20 contribution and records its contribution ID.
-    /// @dev Requires prior token allowance and an exact balance increase. USDC settles immediately;
-    /// other assets remain pending for a separate conversion transaction. Transfer-tax/rebasing assets
-    /// are unsupported, and direct token transfers do not create official contribution records.
-    /// @param asset Address of the allowlisted ERC-20 token to receive.
-    /// @param amount Positive contribution amount in the input token's base units.
-    /// @return contributionId New contribution ID, starting at one.
-    function contribute(address asset, uint256 amount) external nonReentrant returns (uint256 contributionId) {
+    /// @notice Accepts an ERC-20 contribution and attempts a signed route after recording it.
+    /// @param _asset Allowlisted contribution token.
+    /// @param _amount Exact contribution amount in base units.
+    /// @param _quote Operator-authorized route for this donor and amount, or a zero signer to skip conversion.
+    /// @return contributionId Newly recorded contribution ID.
+    /// @return converted Whether the quoted portion converted.
+    function contribute(address _asset, uint256 _amount, IntakeQuote calldata _quote)
+        external
+        nonReentrant
+        returns (uint256 contributionId, bool converted)
+    {
+        contributionId = _receiveContribution(_asset, _amount);
+        converted = _tryIntakeQuote(contributionId, _asset, _quote);
+    }
+
+    /// @dev Verifies and records an exact ERC-20 receipt.
+    function _receiveContribution(address asset, uint256 amount) private returns (uint256) {
         if (!assetAllowed[asset]) revert AssetNotAllowed(asset);
         if (amount == 0) revert InvalidAmount();
 
@@ -192,11 +219,22 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         return _recordContribution(asset, amount);
     }
 
-    /// @notice Wraps the supplied native ETH into WETH and records it as pending conversion.
-    /// @dev Requires positive msg.value and allowlisted WETH; verifies the exact WETH balance increase.
-    /// No ERC-20 approval is needed. Plain ETH transfers are rejected; pre-existing ETH is not wrapped.
-    /// @return contributionId New contribution ID whose input asset is the configured WETH token.
-    function contributeETH() external payable nonReentrant returns (uint256 contributionId) {
+    /// @notice Wraps and records native ETH, then attempts a signed WETH conversion route.
+    /// @param _quote Operator-authorized route for this donor and ETH amount, or a zero signer to skip conversion.
+    /// @return contributionId Newly recorded contribution ID.
+    /// @return converted Whether the quoted portion converted.
+    function contributeETH(IntakeQuote calldata _quote)
+        external
+        payable
+        nonReentrant
+        returns (uint256 contributionId, bool converted)
+    {
+        contributionId = _receiveETHContribution();
+        converted = _tryIntakeQuote(contributionId, weth, _quote);
+    }
+
+    /// @dev Wraps and records exactly the received ETH.
+    function _receiveETHContribution() private returns (uint256) {
         if (!assetAllowed[weth]) revert AssetNotAllowed(weth);
         if (msg.value == 0) revert InvalidAmount();
 
@@ -233,6 +271,73 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         else pendingBalances[asset] += amount;
 
         emit ContributionReceived(contributionId, msg.sender, asset, amount);
+    }
+
+    /// @dev Bounds signed-plan execution and preserves the recorded contribution if it reverts.
+    function _tryIntakeQuote(uint256 _contributionId, address _asset, IntakeQuote calldata _quote)
+        private
+        returns (bool)
+    {
+        if (
+            _quote.signer == address(0) || _asset == usdc || conversionPaused || _quote.plan.primary.data.length > 8192
+                || _quote.plan.fallbackRoute.data.length > 8192 || _quote.signature.length > 4096
+        ) return false;
+
+        uint256 availableGas = gasleft();
+        if (availableGas <= INTAKE_GAS_RESERVE) return false;
+        uint256 executionGas = safeguards.executionGasLimit;
+        uint256 attempts = _quote.plan.fallbackRoute.backend == RoutedConversion.Backend.None ? 1 : 2;
+        uint256 budget =
+            INTAKE_ROUTE_VALIDATION_GAS + attempts * (executionGas + executionGas / 63 + 30_000) + INTAKE_GAS_RESERVE;
+        uint256 forwardGas = availableGas - INTAKE_GAS_RESERVE;
+        if (forwardGas > budget) forwardGas = budget;
+        try this.executeIntakeQuote{gas: forwardGas}(_contributionId, _quote) returns (bool converted) {
+            return converted;
+        } catch {
+            return false;
+        }
+    }
+
+    /// @notice Verifies an operator quote and attempts its routes inside the intake rollback boundary.
+    /// @param _contributionId Contribution already recorded by this transaction.
+    /// @param _quote Single-use, donor-bound authorization with a zero contribution ID in its plan.
+    /// @return Whether the quoted input portion settled.
+    function executeIntakeQuote(uint256 _contributionId, IntakeQuote calldata _quote) external returns (bool) {
+        if (msg.sender != address(this)) revert OnlySelf();
+        if (_quote.signer != foundationAddress && !conversionOperators[_quote.signer]) return false;
+        if (_quote.plan.contributionId != 0) return false;
+
+        Contribution storage contribution = contributions[_contributionId];
+        bytes32 domain = keccak256(
+            abi.encode(
+                INTAKE_DOMAIN_TYPEHASH,
+                keccak256("FoundationGrantTreasury"),
+                keccak256("1"),
+                block.chainid,
+                address(this)
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                INTAKE_QUOTE_TYPEHASH,
+                _quote.signer,
+                contribution.contributor,
+                contribution.asset,
+                contribution.amount,
+                keccak256(abi.encode(_quote.plan)),
+                _quote.salt
+            )
+        );
+        bytes32 digest = keccak256(abi.encodePacked(hex"1901", domain, structHash));
+        if (_usedIntakeQuotes[digest] || !SignatureChecker.isValidSignatureNow(_quote.signer, digest, _quote.signature))
+        {
+            return false;
+        }
+
+        _usedIntakeQuotes[digest] = true;
+        RoutedConversion.Plan memory plan = _quote.plan;
+        plan.contributionId = _contributionId;
+        return _attemptRoutedConversion(plan);
     }
 
     /// @notice Enables or disables an asset for contribution intake and conversion.
@@ -358,6 +463,11 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         if (msg.sender != foundationAddress && !conversionOperators[msg.sender]) {
             revert OnlyConversionOperator();
         }
+        return _attemptRoutedConversion(_plan);
+    }
+
+    /// @dev Validates and settles an operator retry or an authenticated intake route.
+    function _attemptRoutedConversion(RoutedConversion.Plan memory _plan) private returns (bool) {
         if (conversionPaused || _routing.integration.universalRouter == address(0)) revert ConversionUnavailable();
         Contribution storage contribution = contributions[_plan.contributionId];
         if (contribution.id == 0 || contribution.status != Status.Pending) revert InvalidContribution();
@@ -387,7 +497,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
             revert InsufficientExecutionGas();
         }
         try this.executeRoutedSwap{gas: executionGas}(_plan.primary, request, minimum) returns (uint256 proceeds) {
-            _settleRouted(_plan, proceeds, _plan.primary.backend, false);
+            _settleRouted(_plan.contributionId, _plan.amountIn, proceeds, _plan.primary.backend, false);
             return true;
         } catch {
             emit RouteAttemptFailed(_plan.contributionId, _plan.primary.backend);
@@ -396,16 +506,23 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
             try this.executeRoutedSwap{gas: executionGas}(_plan.fallbackRoute, request, minimum) returns (
                 uint256 proceeds
             ) {
-                _settleRouted(_plan, proceeds, _plan.fallbackRoute.backend, true);
+                _settleRouted(_plan.contributionId, _plan.amountIn, proceeds, _plan.fallbackRoute.backend, true);
                 return true;
             } catch {
                 emit RouteAttemptFailed(_plan.contributionId, _plan.fallbackRoute.backend);
             }
         }
-        contribution.nextAttemptAt = block.timestamp + safeguards.retryDelay;
-        failedAttempts[_plan.contributionId]++;
-        emit ConversionFailed(_plan.contributionId, contribution.nextAttemptAt);
+        _recordConversionFailure(_plan.contributionId, contribution);
         return false;
+    }
+
+    /// @dev Applies the shared retry delay after a failed execution attempt.
+    /// @param _contributionId Contribution whose execution failed.
+    /// @param _contribution Stored pending contribution.
+    function _recordConversionFailure(uint256 _contributionId, Contribution storage _contribution) private {
+        _contribution.nextAttemptAt = block.timestamp + safeguards.retryDelay;
+        failedAttempts[_contributionId]++;
+        emit ConversionFailed(_contributionId, _contribution.nextAttemptAt);
     }
 
     /// @notice Executes a route inside the outer attempt's rollback boundary.
@@ -423,27 +540,29 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @dev Credits a settled routed portion exactly once and leaves any remainder immediately eligible.
-    /// @param _plan Input-bound conversion plan.
+    /// @param _contributionId Contribution being settled.
+    /// @param _amountIn Exact input spent.
     /// @param _proceeds Measured USDC settlement.
     /// @param _backend Successful backend.
     /// @param _fallback Whether the second candidate succeeded.
     function _settleRouted(
-        RoutedConversion.Plan calldata _plan,
+        uint256 _contributionId,
+        uint256 _amountIn,
         uint256 _proceeds,
         RoutedConversion.Backend _backend,
         bool _fallback
     ) private {
-        Contribution storage contribution = contributions[_plan.contributionId];
-        contribution.remainingInput -= _plan.amountIn;
+        Contribution storage contribution = contributions[_contributionId];
+        contribution.remainingInput -= _amountIn;
         contribution.cumulativeUSDC += _proceeds;
         contribution.nextAttemptAt = contribution.remainingInput == 0 ? 0 : block.timestamp;
         if (contribution.remainingInput == 0) contribution.status = Status.Converted;
-        pendingBalances[contribution.asset] -= _plan.amountIn;
+        pendingBalances[contribution.asset] -= _amountIn;
         availableUSDC += _proceeds;
         emit ContributionConverted(
-            _plan.contributionId, contribution.asset, _plan.amountIn, _proceeds, contribution.remainingInput
+            _contributionId, contribution.asset, _amountIn, _proceeds, contribution.remainingInput
         );
-        emit RouteSettled(_plan.contributionId, _backend, _fallback);
+        emit RouteSettled(_contributionId, _backend, _fallback);
     }
 
     /// @notice Registers an immutable grant payment ticket without reserving USDC.

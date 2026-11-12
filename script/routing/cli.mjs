@@ -1,6 +1,6 @@
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { Contract, JsonRpcProvider, Wallet, getAddress, ZeroAddress } from 'ethers';
+import { AbiCoder, Contract, JsonRpcProvider, Wallet, getAddress, hexlify, keccak256, randomBytes, ZeroAddress } from 'ethers';
 import { BACKEND, SCALE, discoverPaths, encodePath, packedV3, oneInchRequest, validateAggregationResponse, selectCandidates, buildPlan } from './planner.mjs';
 
 const V3 = ['function quoteExactInput(bytes,uint256) returns(uint256,uint160[],uint32[],uint256)',
@@ -40,12 +40,59 @@ async function nativeQuote(candidate, amount, context) {
 
 /** Builds and simulates one portion. Returns no plan if markets, references, or route policy block it. */
 export async function planContribution(id, context) {
-  const { treasury, provider, config, integration, operator, apiKey } = context;
+  const { treasury, provider, operator } = context;
   const [contribution, paused, limits, block] = await Promise.all([
     treasury.contributions(id), treasury.conversionPaused(), treasury.safeguards(), provider.getBlock('latest'),
   ]);
   if (paused || contribution.id === 0n || contribution.status !== 0n
       || contribution.nextAttemptAt > BigInt(block.timestamp) || !await treasury.assetAllowed(contribution.asset)) return null;
+  return findPlan(contribution, context, limits, operator, async (plan, gasLimit) =>
+    await treasury.attemptRoutedConversion.staticCall(plan, { from: operator, gasLimit })
+      ? { plan, gasLimit } : null);
+}
+
+const planType = 'tuple(uint256 contributionId,uint256 amountIn,uint256 deadline,uint256 minimumUSDC,tuple(uint8 backend,bytes data) primary,tuple(uint8 backend,bytes data) fallbackRoute)';
+const intakeTypes = { IntakeQuote: [
+  { name: 'signer', type: 'address' },
+  { name: 'contributor', type: 'address' },
+  { name: 'asset', type: 'address' },
+  { name: 'amount', type: 'uint256' },
+  { name: 'planHash', type: 'bytes32' },
+  { name: 'salt', type: 'bytes32' },
+] };
+
+/** Quotes, authorizes, and simulates a donor's proposed intake before a contribution ID exists. */
+export async function planIntake({ contributor, asset, amount, nativeETH = false }, context, signer) {
+  const { treasury, provider, address } = context;
+  const [paused, limits, usdc, network, signerAddress] = await Promise.all([
+    treasury.conversionPaused(), treasury.safeguards(), treasury.usdc(), provider.getNetwork(), signer.getAddress(),
+  ]);
+  contributor = getAddress(contributor);
+  asset = nativeETH ? getAddress(await treasury.weth()) : getAddress(asset);
+  amount = BigInt(amount);
+  if (paused || amount <= 0n || asset === getAddress(usdc) || !await treasury.assetAllowed(asset)) return null;
+  if (getAddress(signerAddress) !== getAddress(await treasury.foundationAddress())
+      && !await treasury.conversionOperators(signerAddress)) return null;
+
+  const domain = { name: 'FoundationGrantTreasury', version: '1', chainId: network.chainId, verifyingContract: address };
+  return findPlan({ id: 0n, asset, remainingInput: amount }, context, limits, contributor, async (plan, routeGas) => {
+    const salt = hexlify(randomBytes(32));
+    const planHash = keccak256(AbiCoder.defaultAbiCoder().encode([planType], [plan]));
+    const signature = await signer.signTypedData(domain, intakeTypes, {
+      signer: signerAddress, contributor, asset, amount, planHash, salt,
+    });
+    const quote = { signer: signerAddress, salt, plan, signature };
+    const gasLimit = routeGas + 700000n;
+    const options = { from: contributor, gasLimit };
+    const [, converted] = nativeETH
+      ? await treasury.contributeETH.staticCall(quote, { ...options, value: amount })
+      : await treasury.contribute.staticCall(asset, amount, quote, options);
+    return converted ? { quote, gasLimit } : null;
+  });
+}
+
+async function findPlan(contribution, context, limits, origin, acceptPlan) {
+  const { treasury, provider, config, integration, apiKey } = context;
   const contractFactory = context.contractFactory ?? ((target, abi) => new Contract(target, abi, provider));
   context.v3 = contractFactory(integration.v3Quoter, V3);
   context.v2 = contractFactory(integration.v2Factory, V2_FACTORY);
@@ -91,7 +138,7 @@ export async function planContribution(id, context) {
       if (selected.primary.backend === BACKEND.ONE_INCH) {
         try {
           const response = await oneInchRequest('swap', { src: contribution.asset, dst: usdc, amount,
-            from: context.address, origin: operator, receiver: context.address, minReturn: selected.minimum,
+            from: context.address, origin, receiver: context.address, minReturn: selected.minimum,
             protocols: config.oneInchProtocols.join(','), allowPartialFill: false, usePermit2: false,
             disableEstimate: true }, apiKey, context.fetcher);
           aggregationRoute = validateAggregationResponse(response, { router: integration.oneInchRouter,
@@ -105,11 +152,12 @@ export async function planContribution(id, context) {
       const ttl = Math.min(Number(limits.maxDeadlineDelay), config.deadlineSeconds ?? 60);
       if (ttl < 1) throw new Error('Invalid execution deadline');
       const deadline = BigInt(latest.timestamp + ttl);
-      const plan = buildPlan(id, amount, deadline, selected, aggregationRoute);
+      const plan = buildPlan(contribution.id, amount, deadline, selected, aggregationRoute);
       // Reference discovery can inspect up to 36 V3 pools before the gas-bounded swaps.
       const gasLimit = 2n * (limits.executionGasLimit + limits.executionGasLimit / 63n + 30000n) + 2500000n;
       try {
-        if (await treasury.attemptRoutedConversion.staticCall(plan, { from: operator, gasLimit })) return { plan, gasLimit };
+        const accepted = await acceptPlan(plan, gasLimit);
+        if (accepted) return accepted;
       } catch { /* route/policy/reference may have changed; try another candidate */ }
       // selectCandidates clones entries; remove by the stable backend/data identity.
       const index = candidates.findIndex(candidate => candidate.backend === selected.primary.backend && candidate.data === selected.primary.data);

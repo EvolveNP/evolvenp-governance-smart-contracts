@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
+import {emptyIntakeQuote} from "./TreasuryInitialization.sol";
 import {Test} from "forge-std/Test.sol";
 import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {IV3Pool} from "../src/interfaces/IUniswapV3.sol";
@@ -63,7 +64,9 @@ contract RoutingOneInch {
         if (mode == Mode.BurnGas) {
             while (true) {}
         }
-        if (mode == Mode.Reenter) FoundationGrantTreasury(msg.sender).contribute(_description.srcToken, 1);
+        if (mode == Mode.Reenter) {
+            FoundationGrantTreasury(msg.sender).contribute(_description.srcToken, 1, emptyIntakeQuote());
+        }
         calls++;
         lastAllowance = IntakeToken(_description.srcToken).allowance(msg.sender, address(this));
         spent = mode == Mode.UnderSpend ? _description.amount - 1 : _description.amount;
@@ -311,13 +314,14 @@ contract RoutedConversionTest is Test {
         vm.startPrank(safe);
         treasury.setAssetAllowed(address(token), true);
         treasury.setAssetAllowed(address(usdc), true);
-        treasury.setConversionPaused(false);
         vm.stopPrank();
         token.mint(donor, 10000);
         vm.startPrank(donor);
         token.approve(address(treasury), 10000);
-        treasury.contribute(address(token), 1000);
+        treasury.contribute(address(token), 1000, emptyIntakeQuote());
         vm.stopPrank();
+        vm.prank(safe);
+        treasury.setConversionPaused(false);
     }
 
     function _initialConfig() internal view returns (FoundationGrantTreasury.ConversionConfig memory config) {
@@ -328,6 +332,165 @@ contract RoutedConversionTest is Test {
         config.permissions = new FoundationGrantTreasury.InitialRoutingPermission[](1);
         config.permissions[0] =
             FoundationGrantTreasury.InitialRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge));
+    }
+
+    function test_SignedIntakeChoosesOneInchAndPreventsReplay() public {
+        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, quote);
+        assertTrue(converted);
+        assertEq(id, 2);
+        assertEq(treasury.availableUSDC(), 1010);
+        assertEq(universal.calls(), 0);
+
+        vm.prank(donor);
+        (id, converted) = treasury.contribute(address(token), 1000, quote);
+        assertFalse(converted);
+        assertEq(treasury.pendingBalances(address(token)), 2000);
+        assertEq(treasury.failedAttempts(id), 0);
+    }
+
+    function test_SignedIntakeBindsDonorAndLeavesStaleQuotePending() public {
+        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(operator, address(token), 1000);
+        vm.prank(donor);
+        (, bool converted) = treasury.contribute(address(token), 1000, quote);
+        assertFalse(converted);
+
+        quote = _signedQuote(donor, address(token), 1000);
+        vm.warp(quote.plan.deadline + 1);
+        vm.prank(donor);
+        (uint256 id, bool settled) = treasury.contribute(address(token), 1000, quote);
+        assertFalse(settled);
+        assertEq(treasury.failedAttempts(id), 0);
+        assertEq(treasury.pendingBalances(address(token)), 3000);
+    }
+
+    function test_SignedETHIntakeUsesUniswapFallback() public {
+        factory.setPool(address(weth), address(usdc), 3000, address(new ConversionPool(address(weth), address(usdc))));
+        vm.prank(safe);
+        treasury.setAssetAllowed(address(weth), true);
+        oneInch.setMode(RoutingOneInch.Mode.RevertSwap);
+        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(weth), 1000);
+        vm.deal(donor, 1 ether);
+        vm.prank(donor);
+        (, bool converted) = treasury.contributeETH{value: 1000}(quote);
+        assertTrue(converted);
+        assertEq(treasury.availableUSDC(), 990);
+        assertEq(treasury.pendingBalances(address(weth)), 0);
+    }
+
+    function test_SignedIntakeRejectsUnauthorizedAndNonzeroContributionId() public {
+        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+        quote.plan.contributionId = 1;
+        vm.prank(donor);
+        (, bool converted) = treasury.contribute(address(token), 1000, quote);
+        assertFalse(converted);
+
+        quote.plan.contributionId = 0;
+        vm.prank(safe);
+        treasury.setConversionOperator(quote.signer, false);
+        vm.prank(donor);
+        (, converted) = treasury.contribute(address(token), 1000, quote);
+        assertFalse(converted);
+        assertEq(treasury.pendingBalances(address(token)), 3000);
+        vm.expectRevert(FoundationGrantTreasury.OnlySelf.selector);
+        treasury.executeIntakeQuote(1, quote);
+    }
+
+    function test_SignedIntakeWhilePausedStaysPending() public {
+        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+        vm.prank(safe);
+        treasury.setConversionPaused(true);
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, quote);
+
+        assertFalse(converted);
+        assertEq(treasury.pendingBalances(address(token)), 2000);
+        assertEq(treasury.failedAttempts(id), 0);
+    }
+
+    function test_SignedIntakeWithLimitedGasPreservesContribution() public {
+        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+        vm.prank(donor);
+        (, bool converted) = treasury.contribute{gas: 300_000}(address(token), 1000, quote);
+        assertFalse(converted);
+        assertEq(treasury.pendingBalances(address(token)), 2000);
+    }
+
+    function _signedQuote(address _donor, address _asset, uint256 _amount)
+        private
+        returns (FoundationGrantTreasury.IntakeQuote memory quote)
+    {
+        (address signer, uint256 key) = makeAddrAndKey("intake signer");
+        vm.prank(safe);
+        treasury.setConversionOperator(signer, true);
+        quote.signer = signer;
+        quote.salt = keccak256("unique quote");
+        quote.plan = _plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3);
+        quote.plan.contributionId = 0;
+        quote.plan.primary.data = abi.encodeCall(
+            IOneInchRouter.swap,
+            (
+                address(executor),
+                IOneInchRouter.SwapDescription(
+                    _asset, address(usdc), address(executor), address(treasury), 1000, 980, 0
+                ),
+                bytes("")
+            )
+        );
+        RoutedConversion.Path memory path = _path(RoutedConversion.Backend.UniswapV3);
+        path.tokens[0] = _asset;
+        quote.plan.fallbackRoute.data = abi.encode(path);
+        bytes32 domain = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("FoundationGrantTreasury"),
+                keccak256("1"),
+                block.chainid,
+                address(treasury)
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                keccak256(
+                    "IntakeQuote(address signer,address contributor,address asset,uint256 amount,bytes32 planHash,bytes32 salt)"
+                ),
+                signer,
+                _donor,
+                _asset,
+                _amount,
+                keccak256(abi.encode(quote.plan)),
+                quote.salt
+            )
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, keccak256(abi.encodePacked(hex"1901", domain, structHash)));
+        quote.signature = abi.encodePacked(r, s, v);
+    }
+
+    function test_EmptyQuoteRecordsContributionWithoutRouting() public {
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, emptyIntakeQuote());
+
+        assertFalse(converted);
+        assertEq(treasury.pendingBalances(address(token)), 2000);
+        assertEq(treasury.failedAttempts(id), 0);
+        assertEq(universal.calls(), 0);
+        assertEq(oneInch.calls(), 0);
+    }
+
+    function test_EmptyETHQuoteWrapsAndRecordsWithoutRouting() public {
+        factory.setPool(address(weth), address(usdc), 500, address(new ConversionPool(address(weth), address(usdc))));
+        vm.prank(safe);
+        treasury.setAssetAllowed(address(weth), true);
+        vm.deal(donor, 1 ether);
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contributeETH{value: 1000}(emptyIntakeQuote());
+
+        assertFalse(converted);
+        assertEq(treasury.pendingBalances(address(weth)), 1000);
+        assertEq(weth.balanceOf(address(treasury)), 1000);
+        assertEq(treasury.failedAttempts(id), 0);
+        assertEq(universal.calls(), 0);
     }
 
     function test_OneInchSucceedsWithoutExecutorApprovalAndCreditsActualProceeds() public {

@@ -4,10 +4,11 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 
 - Deploy with `constructor(address foundationSafe, address usdc, address weth)`; addresses are fixed, and USDC/WETH must be distinct deployed token contracts. Deployment must use the verified WETH endpoint for the target network.
 - The Foundation Safe enables each supported token with `setAssetAllowed(token, true)`, including USDC.
-- Contributors approve the treasury, then call `contribute(asset, amount)` in token base units. The function returns a contribution ID starting at 1 and emits `ContributionReceived`.
-- USDC contributions increase `availableUSDC` immediately. Other assets remain pending, eligible for subsequent conversion.
-- For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}()`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded as pending under the WETH asset address, and emits the same `ContributionReceived` event.
+- Contributors approve the treasury, then call `contribute(asset, amount, quote)` in token base units. The function returns a contribution ID starting at 1 and a flag indicating whether a swap settled. It emits `ContributionReceived`.
+- USDC contributions increase `availableUSDC` immediately. Other assets stay pending unless a supplied quote settles in the same transaction.
+- For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}(quote)`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded under the WETH asset address, and can be converted using a signed quote.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
+- Pass a signed quote for planner-selected 1inch or Uniswap execution. Use a zero signer to contribute without swapping. [Planner-backed intake](docs/ROUTING.md#planner-backed-conversion-at-intake)
 
 Routed conversion supports constrained 1inch Classic Swap and typed Uniswap V2/V3/V4 paths, automatically discovered V3 TWAP references, and gas-bounded Uniswap fallback. A statically linked `RoutedConversion` library keeps treasury and library bytecode within Ethereum's deployment limits. See [ROUTING.md](docs/ROUTING.md) for setup, executor/hook trust boundaries, supported ABI versions, and the read-only quote planner / opt-in worker.
 

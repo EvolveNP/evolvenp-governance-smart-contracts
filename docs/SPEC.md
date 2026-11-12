@@ -9,7 +9,7 @@ Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. 
 Build one custom `FoundationGrantTreasury` application contract on Ethereum mainnet that:
 
 1. Accepts official contributions of allowlisted assets.
-2. Holds non-USDC contributions pending conversion.
+2. Attempts same-transaction conversion when intake includes a valid signed quote and holds any remainder pending retry.
 3. Converts eligible portions to USDC using validated Uniswap routes and shared safeguards.
 4. Retains failed or blocked portions for later retry.
 5. Pays the exact USDC grant authorized by the Foundation board's Safe.
@@ -23,7 +23,7 @@ Excluded: cross-chain execution, top-level signed-order API selectors, developer
 ## 2. Existing repository and required changes
 
 - The repository uses Foundry. The default sample contract, test, and deployment script have been removed.
-- `src/FoundationGrantTreasury.sol` implements `contribute(asset, amount)`, payable `contributeETH()`, and Safe-only `setAssetAllowed(token, allowed)`, with OpenZeppelin SafeERC20 and reentrancy protection.
+- `src/FoundationGrantTreasury.sol` implements `contribute(asset, amount, quote)`, payable `contributeETH(quote)`, and Safe-only `setAssetAllowed(token, allowed)`, with OpenZeppelin SafeERC20 and reentrancy protection.
 - Per-contribution records, aggregate pending token balances, and `availableUSDC` replace the original ambiguous single balance.
 - The constructor takes fixed Foundation Safe, USDC, and WETH addresses. USDC and WETH must be distinct deployed contracts. Tokens, including USDC and WETH, start disabled and require Safe approval.
 - Native ETH intake requires allowlisted WETH and wraps only `msg.value`; contribution records use WETH as the input asset. Plain ETH transfers are rejected; forced ETH does not enter official accounting. Intake verifies exact token balance increases; rebasing tokens must remain excluded by compatibility review.
@@ -41,7 +41,7 @@ The source describes a proposed V1 architecture. This spec adopts its core behav
 | --- | --- | --- |
 | Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
 | Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
-| Native ETH | Implemented through `contributeETH()`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
+| Native ETH | Implemented through `contributeETH(quote)`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
 | Supported exchange interface | Routed generic 1inch V6 and Universal Router 2.0.0 V2/V3/V4; bounded paths, intermediate/executor/hook policy and production endpoints need approval | Deployment and extended routing |
 | Price validation | Implemented automatic V3 reference discovery independent of execution, current/harmonic liquidity, spot deviation, native venue quotes and measured settlement in base units; approve source suitability and limits. External USD feeds are not implemented | Production configuration |
 | Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
@@ -70,8 +70,8 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 
 | Interface | Required behavior |
 | --- | --- |
-| `contribute(address asset, uint256 amount)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise queue pending conversion |
-| `contributeETH()` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, and record pending input using the shared ID sequence/event |
+| `contribute(address asset, uint256 amount, IntakeQuote quote)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise attempt conversion with a signed quote when supplied and preserve any pending input for retry |
+| `contributeETH(quote)` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, record the WETH contribution using the shared ID sequence/event, and attempt conversion with a signed quote when supplied |
 | `initialize(foundationAddress, usdc, weth, conversionConfig)` | Called once by the proxy constructor to validate and install safeguards, endpoints, operators and routing permissions; conversions start paused |
 | `upgradeToAndCall(newImplementation, data)` | Foundation only through the proxy; install a UUPS-compatible implementation and optionally run migration calldata atomically |
 | `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |

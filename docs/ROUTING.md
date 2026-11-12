@@ -39,7 +39,7 @@ Set `ROUTED_CONVERSION` and `IMPLEMENTATION` to the addresses returned by the fi
 
 To upgrade, deploy a compatible UUPS implementation linked to the intended routing library. Compare the new storage layout against the deployed version, including nested structs such as `RoutedConversion.Policy`, and keep the Foundation authorization in the new implementation. Then have the Foundation Safe call `upgradeToAndCall(newImplementation, data)` on the proxy with zero ETH. Use `0x` for `data` when no migration is required. A new implementation can change treasury behavior, so the Safe must review its code and linked library before approving the upgrade. Existing standalone deployments require a separate migration.
 
-Every conversion enters through `attemptRoutedConversion`. A standalone Uniswap swap uses Uniswap as its primary backend and sets the fallback backend to `None`. Both candidates run through the self-only `executeRoutedSwap` helper.
+Operator retries enter through `attemptRoutedConversion`. A standalone Uniswap swap uses Uniswap as its primary backend and sets the fallback backend to `None`. Both candidates run through the self-only `executeRoutedSwap` helper.
 
 ## Safe configuration
 
@@ -61,6 +61,32 @@ ABI support is deliberately versioned:
 - V4 quoter uses the standard `QuoteExactParams(address,PathKey[],uint128)` ABI. Quoter/lens endpoints are configured and code-pinned separately.
 
 See [1inch API parameters](https://business.1inch.com/portal/documentation/apis/swap/classic-swap/methods/v6.1/chainId/swap/method/get), [Uniswap V4 deployments](https://developers.uniswap.org/docs/protocols/v4/deployments), and the checked-in minimal interfaces in `src/interfaces/IRouting.sol`. The fork tests pin the original Universal Router at `0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af`, not a newer router with different V4 structs.
+
+## Planner-backed conversion at intake
+
+For the best estimated execution across supported venues, call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. The service compares 1inch and eligible Uniswap V2, V3 and V4 quotes after estimated gas. It signs the selected plan with a currently authorized conversion operator and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
+
+Submit the result from the donor account using `contribute(asset, amount, quote)` or `contributeETH(quote)` with the quoted ETH value and gas limit. The EIP-712 signature binds the quote to the chain, proxy, signer, donor, asset, amount, and complete route plan. The quote includes a unique salt and a deadline. The treasury enforces the same TWAP floor, route checks, and settlement checks as operator retries. Stale, invalid, and reused quotes leave accepted funds pending. If the primary swap fails, the signed plan can specify a Uniswap fallback. If both fail, the normal retry delay applies. Both methods return the contribution ID and whether the quoted portion settled. USDC contributions are credited directly.
+
+When a quote is unavailable, pass this empty quote. The treasury records the contribution and skips the swap.
+
+```js
+const emptyQuote = {
+  signer: ZeroAddress,
+  salt: ZeroHash,
+  plan: {
+    contributionId: 0n,
+    amountIn: 0n,
+    deadline: 0n,
+    minimumUSDC: 0n,
+    primary: { backend: 0, data: '0x' },
+    fallbackRoute: { backend: 0, data: '0x' },
+  },
+  signature: '0x',
+};
+```
+
+`ZeroAddress` and `ZeroHash` are ethers constants. Clients upgrading from the previous intake ABI must include the quote argument.
 
 ## Route request and settlement
 
@@ -148,3 +174,10 @@ python3 script/check_coverage.py .coverage/summary.txt
 Optional real-contract fork tests use `MAINNET_RPC_URL` and `MAINNET_FORK_BLOCK`. At block `26_384_001`, tests passed against deployed 1inch V6, original Universal Router, V2/V3 pools and hookless V4 USDT/USDC liquidity. The 1inch fork test uses a test-only executor that routes through real V3; this verifies the real generic router ABI and settlement, not a live commercial-API route program. API envelopes, unavailable providers, unsupported selectors, gas-adjusted selection and portion reduction have isolated Node tests. Live API route validation still requires your credential.
 
 Local verification passed 102 Solidity tests and 13 Node tests. Foundry measured 100% production coverage across all five source files, including 114/114 branches. Formatting and optimized runtime-size checks passed. The optional mainnet fork suite was skipped in this run.
+
+
+The signed intake fork cases cover ETH and USDT through each of 1inch and Uniswap V2, V3, and V4. The ETH V4 case seeds a hookless WETH/USDC pool on the fork's deployed PoolManager. The 1inch cases use the deployed router and a test executor. Run the eight intake cases with an archive RPC:
+
+```sh
+MAINNET_RPC_URL="$RPC_URL" forge test --match-contract '^RoutedConversionForkTest$' --match-test '^testFork_Automatic' -vvv
+```
