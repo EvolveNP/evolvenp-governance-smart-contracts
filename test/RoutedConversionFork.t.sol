@@ -151,10 +151,80 @@ contract RoutedConversionForkTest is Test {
         _assertAutomatic(USDT, USDT_AMOUNT, _oneInch(USDT, 100, USDT_AMOUNT));
     }
 
+    function testFork_AutomaticHalfThenAttemptConversionRemainder() public {
+        _assertAutomaticThenAttemptConversion(USDT_AMOUNT, USDT_AMOUNT / 2);
+    }
+
+    /// forge-config: default.fuzz.runs = 32
+    function testFuzz_ForkAutomaticPortionThenAttemptConversionRemainder(uint256 _amount, uint256 _intakeBps) public {
+        uint256 amount = bound(_amount, 1e6, 100e6);
+        uint256 intakeBps = bound(_intakeBps, 100, 9900);
+        _assertAutomaticThenAttemptConversion(amount, amount * intakeBps / 10_000);
+    }
+
+    function _assertAutomaticThenAttemptConversion(uint256 _amount, uint256 _intakePortion) private {
+        address donor = makeAddr("fork donor");
+        uint256 remainder = _amount - _intakePortion;
+        treasury.setConversionPaused(false);
+        RoutedConversion.Plan memory intakePlan =
+            _plan(0, _intakePortion, _native(RoutedConversion.Backend.UniswapV3, USDT, 100, 0));
+        FoundationGrantTreasury.IntakeQuote memory quote = _signIntake(donor, USDT, _amount, intakePlan);
+        deal(USDT, donor, _amount);
+        vm.prank(donor);
+        IERC20(USDT).forceApprove(address(treasury), _amount);
+
+        vm.expectEmit(true, true, false, true, address(treasury));
+        emit RouteSettled(1, RoutedConversion.Backend.UniswapV3, false);
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contribute(USDT, _amount, quote);
+        assertTrue(converted);
+        assertEq(id, 1);
+
+        uint256 firstProceeds = treasury.availableUSDC();
+        assertGt(firstProceeds, 0);
+        assertEq(firstProceeds, IERC20(USDC).balanceOf(address(treasury)));
+        assertEq(treasury.pendingBalances(USDT), remainder);
+        assertEq(IERC20(USDT).balanceOf(address(treasury)), remainder);
+        _assertPartialRecord(id, _amount, remainder, firstProceeds, FoundationGrantTreasury.Status.Pending);
+
+        vm.expectEmit(true, true, false, true, address(treasury));
+        emit RouteSettled(id, RoutedConversion.Backend.UniswapV2, false);
+        assertTrue(
+            treasury.attemptRoutedConversion(
+                _plan(id, remainder, _native(RoutedConversion.Backend.UniswapV2, USDT, 0, 0))
+            )
+        );
+
+        uint256 totalProceeds = treasury.availableUSDC();
+        assertGt(totalProceeds, firstProceeds);
+        assertEq(totalProceeds, IERC20(USDC).balanceOf(address(treasury)));
+        assertEq(treasury.pendingBalances(USDT), 0);
+        assertEq(IERC20(USDT).balanceOf(address(treasury)), 0);
+        assertEq(treasury.contributionCount(), 1);
+        assertEq(treasury.failedAttempts(id), 0);
+        _assertPartialRecord(id, _amount, 0, totalProceeds, FoundationGrantTreasury.Status.Converted);
+    }
+
+    function _assertPartialRecord(
+        uint256 _id,
+        uint256 _expectedAmount,
+        uint256 _expectedRemaining,
+        uint256 _expectedProceeds,
+        FoundationGrantTreasury.Status _expectedStatus
+    ) private view {
+        (,,, uint256 amount,, uint256 remaining, uint256 cumulative,, FoundationGrantTreasury.Status status) =
+            treasury.contributions(_id);
+        assertEq(amount, _expectedAmount);
+        assertEq(remaining, _expectedRemaining);
+        assertEq(cumulative, _expectedProceeds);
+        assertEq(uint256(status), uint256(_expectedStatus));
+    }
+
     function _assertAutomatic(address _asset, uint256 _amount, RoutedConversion.Route memory _route) private {
         address donor = makeAddr("fork donor");
         treasury.setConversionPaused(false);
-        FoundationGrantTreasury.IntakeQuote memory quote = _signIntake(donor, _asset, _amount, _route);
+        FoundationGrantTreasury.IntakeQuote memory quote =
+            _signIntake(donor, _asset, _amount, _plan(0, _amount, _route));
         bool nativeETH = _asset == WETH;
         if (nativeETH) {
             vm.deal(donor, _amount);
@@ -186,7 +256,7 @@ contract RoutedConversionForkTest is Test {
         assertEq(settled, treasury.availableUSDC());
     }
 
-    function _signIntake(address _donor, address _asset, uint256 _amount, RoutedConversion.Route memory _route)
+    function _signIntake(address _donor, address _asset, uint256 _amount, RoutedConversion.Plan memory _intakePlan)
         private
         returns (FoundationGrantTreasury.IntakeQuote memory quote)
     {
@@ -194,7 +264,7 @@ contract RoutedConversionForkTest is Test {
         treasury.setConversionOperator(signer, true);
         quote.signer = signer;
         quote.salt = keccak256("fork intake");
-        quote.plan = _plan(0, _amount, _route);
+        quote.plan = _intakePlan;
         bytes32 domain = keccak256(
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
