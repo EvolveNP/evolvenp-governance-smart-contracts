@@ -22,7 +22,9 @@ treasury.cancelTicket(ticketId);
 3. `payGrant(uint256 _ticketId)` rejects nonexistent, paid, or cancelled tickets and requires both sufficient `availableUSDC` and actual USDC. It marks the ticket `Paid` and reduces available funding before safely transferring the stored amount. A failed transfer reverts all changes. Only successful payment emits `GrantPaid(ticketId, recipient, amount)`.
 4. `cancelTicket(uint256 _ticketId)` changes an existing `Pending` ticket to `Cancelled` and emits `TicketCancelled(ticketId)`. It does not move or release funds because creation reserved none. Paid/cancelled tickets cannot be reused, reopened, or edited. Corrections require a replacement ticket with a new ID.
 
-All three entry points are reentrancy guarded. Conversion operators have no ticket authority. Settled-USDC payment remains available when conversions are paused or USDC intake is disabled; new funding still follows the contribution allowlist rules.
+The Safe can call `createTickets(TicketInput[])` to register several independent tickets at once. Each entry supplies a recipient, USDC amount in base units, and application hash. The call returns the new IDs in input order and emits one `TicketCreated` event per ticket. Any invalid entry reverts the entire batch. Each ticket can then be paid or cancelled individually.
+
+All ticket entry points are reentrancy guarded. Conversion operators have no ticket authority. Settled-USDC payment remains available when conversions are paused or USDC intake is disabled; new funding still follows the contribution allowlist rules.
 
 ## Reading and accounting
 

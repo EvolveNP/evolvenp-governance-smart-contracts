@@ -2,6 +2,8 @@
 cache/
 out/
 .coverage/
+node_modules/
+.routing-state.json
 
 # Ignores development broadcast logs
 !/broadcast

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
+import {InitializationEndpoint, conversionConfig, emptyIntakeQuote} from "./TreasuryInitialization.sol";
 import {Test} from "forge-std/Test.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {IntakeWETH} from "./FoundationGrantTreasury.t.sol";
 import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
-import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
+import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
 
 contract TicketUSDC {
     enum Mode {
@@ -96,7 +98,14 @@ contract GrantTicketsTest is Test {
         usdc = new TicketUSDC();
         weth = new IntakeWETH();
         safe = new TicketSafeCallback();
-        treasury = new FoundationGrantTreasury(address(safe), address(usdc), address(weth));
+        ERC1967Proxy proxy = new ERC1967Proxy(
+            address(new FoundationGrantTreasury()),
+            abi.encodeCall(
+                FoundationGrantTreasury.initialize,
+                (address(safe), address(usdc), address(weth), conversionConfig(address(new InitializationEndpoint())))
+            )
+        );
+        treasury = FoundationGrantTreasury(address(proxy));
         vm.prank(address(safe));
         treasury.setAssetAllowed(address(usdc), true);
     }
@@ -110,6 +119,53 @@ contract GrantTicketsTest is Test {
         _assertTicket(id, recipient, 10e6, applicationHash, FoundationGrantTreasury.TicketStatus.Pending);
         assertEq(treasury.availableUSDC(), 0);
         assertEq(treasury.contributionCount(), 0);
+    }
+
+    function test_CreateTicketsUsesSharedSequenceAndEmitsEventForEachTicket() public {
+        _fund(10e6);
+        assertEq(_create(1), 1);
+        FoundationGrantTreasury.TicketInput[] memory batch = new FoundationGrantTreasury.TicketInput[](2);
+        bytes32 otherHash = keccak256("screened application / award 2");
+        batch[0] = FoundationGrantTreasury.TicketInput(recipient, 20e6, applicationHash);
+        batch[1] = FoundationGrantTreasury.TicketInput(donor, 30e6, otherHash);
+
+        vm.expectEmit(true, true, false, true, address(treasury));
+        emit TicketCreated(2, recipient, 20e6, applicationHash);
+        vm.expectEmit(true, true, false, true, address(treasury));
+        emit TicketCreated(3, donor, 30e6, otherHash);
+        vm.prank(address(safe));
+        uint256[] memory ids = treasury.createTickets(batch);
+
+        assertEq(ids.length, 2);
+        assertEq(ids[0], 2);
+        assertEq(ids[1], 3);
+        _assertTicket(2, recipient, 20e6, applicationHash, FoundationGrantTreasury.TicketStatus.Pending);
+        _assertTicket(3, donor, 30e6, otherHash, FoundationGrantTreasury.TicketStatus.Pending);
+        assertEq(treasury.availableUSDC(), 10e6);
+        assertEq(_create(1), 4);
+    }
+
+    function test_CreateTicketsRollsBackEarlierEntriesOnInvalidTicket() public {
+        assertEq(_create(1), 1);
+        FoundationGrantTreasury.TicketInput[] memory batch = new FoundationGrantTreasury.TicketInput[](2);
+        batch[0] = FoundationGrantTreasury.TicketInput(recipient, 1, applicationHash);
+        batch[1] = FoundationGrantTreasury.TicketInput(donor, 0, applicationHash);
+
+        vm.prank(address(safe));
+        vm.expectRevert(FoundationGrantTreasury.InvalidAmount.selector);
+        treasury.createTickets(batch);
+
+        assertEq(treasury.ticketCount(), 1);
+        (address rolledBackRecipient,,,) = treasury.tickets(2);
+        assertEq(rolledBackRecipient, address(0));
+        assertEq(_create(1), 2);
+    }
+
+    function test_CreateTicketsRejectsEmptyBatch() public {
+        FoundationGrantTreasury.TicketInput[] memory batch = new FoundationGrantTreasury.TicketInput[](0);
+        vm.prank(address(safe));
+        vm.expectRevert(FoundationGrantTreasury.EmptyTicketBatch.selector);
+        treasury.createTickets(batch);
     }
 
     function test_TicketCreationDoesNotReserveFunds() public {
@@ -142,6 +198,10 @@ contract GrantTicketsTest is Test {
         vm.prank(address(safe));
         treasury.setConversionOperator(donor, true);
         vm.startPrank(donor);
+        FoundationGrantTreasury.TicketInput[] memory batch = new FoundationGrantTreasury.TicketInput[](1);
+        batch[0] = FoundationGrantTreasury.TicketInput(recipient, 1, applicationHash);
+        vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
+        treasury.createTickets(batch);
         vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
         treasury.createTicket(recipient, 1, applicationHash);
         vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
@@ -356,7 +416,8 @@ contract GrantTicketsTest is Test {
             treasury.payGrant(id);
             assertFalse(safe.reentrySucceeded());
             assertEq(
-                safe.reentryResult(), abi.encodeWithSelector(ReentrancyGuard.ReentrancyGuardReentrantCall.selector)
+                safe.reentryResult(),
+                abi.encodeWithSelector(ReentrancyGuardUpgradeable.ReentrancyGuardReentrantCall.selector)
             );
             assertEq(uint256(safe.observedStatus()), uint256(FoundationGrantTreasury.TicketStatus.Paid));
             assertEq(safe.observedAvailable(), 10e6);
@@ -386,7 +447,7 @@ contract GrantTicketsTest is Test {
         usdc.mint(donor, _amount);
         vm.startPrank(donor);
         usdc.approve(address(treasury), _amount);
-        treasury.contribute(address(usdc), _amount);
+        treasury.contribute(address(usdc), _amount, emptyIntakeQuote());
         vm.stopPrank();
     }
 

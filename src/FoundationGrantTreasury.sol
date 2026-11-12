@@ -3,19 +3,50 @@ pragma solidity ^0.8.20;
 
 import {IERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
-import {ReentrancyGuard} from "../lib/openzeppelin-contracts/contracts/utils/ReentrancyGuard.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {IWETH} from "./interfaces/IWETH.sol";
 import {AssetConversion} from "./libraries/AssetConversion.sol";
+import {RoutedConversion} from "./libraries/RoutedConversion.sol";
 
-contract FoundationGrantTreasury is ReentrancyGuard {
+contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable {
     using SafeERC20 for IERC20;
 
-    address public immutable foundationAddress;
-    address public immutable usdc;
-    address public immutable weth;
+    uint256 private constant INTAKE_ROUTE_VALIDATION_GAS = 2_500_000;
+    uint256 private constant INTAKE_GAS_RESERVE = 150_000;
+
+    bytes32 private constant INTAKE_DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    bytes32 private constant INTAKE_QUOTE_TYPEHASH = keccak256(
+        "IntakeQuote(address signer,address contributor,address asset,uint256 amount,bytes32 planHash,bytes32 salt)"
+    );
+
+    struct IntakeQuote {
+        address signer;
+        bytes32 salt;
+        RoutedConversion.Plan plan;
+        bytes signature;
+    }
+
+    address public foundationAddress;
+    address public usdc;
+    address public weth;
     uint256 public contributionCount;
     uint256 public availableUSDC;
     uint256 public ticketCount;
+
+    struct InitialRoutingPermission {
+        RoutedConversion.Permission kind;
+        address target;
+    }
+
+    struct ConversionConfig {
+        AssetConversion.Safeguards safeguards;
+        RoutedConversion.Integration integration;
+        address[] operators;
+        InitialRoutingPermission[] permissions;
+    }
 
     enum TicketStatus {
         Pending,
@@ -30,10 +61,17 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         TicketStatus status;
     }
 
+    struct TicketInput {
+        address recipient;
+        uint256 amount;
+        bytes32 applicationHash;
+    }
+
     mapping(uint256 => Ticket) public tickets;
 
     error InvalidRecipient();
     error InvalidApplicationHash();
+    error EmptyTicketBatch();
     error InvalidTicket();
     error TicketNotPending();
     error InsufficientAvailableUSDC();
@@ -43,12 +81,16 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     event TicketCancelled(uint256 indexed ticketId);
     event GrantPaid(uint256 indexed ticketId, address indexed recipient, uint256 amount);
 
-    AssetConversion.Integration public conversionIntegration;
     AssetConversion.Safeguards public safeguards;
-    bool public conversionPaused = true;
+    bool public conversionPaused;
     mapping(address => bool) public conversionOperators;
-    mapping(address => bool) public conversionPools;
     mapping(uint256 => uint256) public failedAttempts;
+    RoutedConversion.Policy private _routing;
+
+    event RoutingIntegrationUpdated(RoutedConversion.Integration integration);
+    event RoutingPermissionUpdated(RoutedConversion.Permission indexed kind, address indexed target, bool allowed);
+    event RouteAttemptFailed(uint256 indexed contributionId, RoutedConversion.Backend indexed backend);
+    event RouteSettled(uint256 indexed contributionId, RoutedConversion.Backend indexed backend, bool usedFallback);
 
     error ConversionUnavailable();
     error OnlyConversionOperator();
@@ -57,10 +99,8 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     error OnlySelf();
     error InsufficientExecutionGas();
 
-    event ConversionIntegrationUpdated(address indexed router, address indexed quoter, address indexed factory);
     event SafeguardsUpdated(AssetConversion.Safeguards safeguards);
     event ConversionOperatorUpdated(address indexed operator, bool allowed);
-    event ConversionPoolUpdated(address indexed pool, bool allowed);
     event ConversionPauseUpdated(bool paused);
     event ContributionConverted(
         uint256 indexed contributionId,
@@ -91,6 +131,7 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     mapping(address => bool) public assetAllowed;
     mapping(uint256 => Contribution) public contributions;
     mapping(address => uint256) public pendingBalances;
+    mapping(bytes32 => bool) private _usedIntakeQuotes;
 
     error InvalidAddress();
     error OnlyFoundation();
@@ -109,29 +150,63 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         _;
     }
 
-    /// @notice Creates a treasury with fixed Foundation, USDC, and WETH addresses.
-    /// @dev Tokens must have deployed code and USDC must differ from WETH. Conversions start paused;
-    /// no assets, pools, or operators are enabled. The caller must verify the supplied contract identities.
-    /// @param foundationAddress_ Nonzero Foundation governance address intended to be the board Safe.
-    /// @param usdc_ Deployed USDC token used for settlement and available-funding accounting.
-    /// @param weth_ Deployed WETH token used to wrap native ETH contributions.
-    constructor(address foundationAddress_, address usdc_, address weth_) {
-        if (foundationAddress_ == address(0) || usdc_.code.length == 0 || weth_.code.length == 0 || weth_ == usdc_) {
-            revert InvalidAddress();
-        }
-        foundationAddress = foundationAddress_;
-        usdc = usdc_;
-        weth = weth_;
+    /// @dev Locks the implementation. Proxy construction calls initialize atomically.
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
     }
 
-    /// @notice Receives an allowlisted ERC-20 contribution and records its contribution ID.
-    /// @dev Requires prior token allowance and an exact balance increase. USDC settles immediately;
-    /// other assets remain pending for a separate conversion transaction. Transfer-tax/rebasing assets
-    /// are unsupported, and direct token transfers do not create official contribution records.
-    /// @param asset Address of the allowlisted ERC-20 token to receive.
-    /// @param amount Positive contribution amount in the input token's base units.
-    /// @return contributionId New contribution ID, starting at one.
-    function contribute(address asset, uint256 amount) external nonReentrant returns (uint256 contributionId) {
+    /// @notice Initializes the proxy with its Foundation, tokens, and conversion configuration.
+    /// @dev Tokens must have deployed code and USDC must differ from WETH. Conversions start paused.
+    /// @param _foundationAddress Nonzero Foundation governance address intended to be the board Safe.
+    /// @param _usdc Deployed USDC token used for settlement and available-funding accounting.
+    /// @param _weth Deployed WETH token used to wrap native ETH contributions.
+    /// @param _config Validated initial safeguards, endpoints, operators, and routing permissions.
+    function initialize(address _foundationAddress, address _usdc, address _weth, ConversionConfig calldata _config)
+        external
+        initializer
+    {
+        if (_foundationAddress == address(0) || _usdc.code.length == 0 || _weth.code.length == 0 || _weth == _usdc) {
+            revert InvalidAddress();
+        }
+        __ReentrancyGuard_init();
+        __UUPSUpgradeable_init();
+        foundationAddress = _foundationAddress;
+        usdc = _usdc;
+        weth = _weth;
+        conversionPaused = true;
+
+        _setSafeguards(_config.safeguards);
+        _setRoutingIntegration(_config.integration);
+        for (uint256 index; index < _config.operators.length; ++index) {
+            _setConversionOperator(_config.operators[index], true);
+        }
+        for (uint256 index; index < _config.permissions.length; ++index) {
+            InitialRoutingPermission calldata permission = _config.permissions[index];
+            _setRoutingPermission(permission.kind, permission.target, true);
+        }
+    }
+
+    /// @dev Authorizes UUPS upgrades only from the Foundation governance address.
+    function _authorizeUpgrade(address) internal view override onlyByFoundation {}
+
+    /// @notice Accepts an ERC-20 contribution and attempts a signed route after recording it.
+    /// @param _asset Allowlisted contribution token.
+    /// @param _amount Exact contribution amount in base units.
+    /// @param _quote Operator-authorized route for this donor and amount, or a zero signer to skip conversion.
+    /// @return contributionId Newly recorded contribution ID.
+    /// @return converted Whether the quoted portion converted.
+    function contribute(address _asset, uint256 _amount, IntakeQuote calldata _quote)
+        external
+        nonReentrant
+        returns (uint256 contributionId, bool converted)
+    {
+        contributionId = _receiveContribution(_asset, _amount);
+        converted = _tryIntakeQuote(contributionId, _asset, _quote);
+    }
+
+    /// @dev Verifies and records an exact ERC-20 receipt.
+    function _receiveContribution(address asset, uint256 amount) private returns (uint256) {
         if (!assetAllowed[asset]) revert AssetNotAllowed(asset);
         if (amount == 0) revert InvalidAmount();
 
@@ -144,11 +219,22 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         return _recordContribution(asset, amount);
     }
 
-    /// @notice Wraps the supplied native ETH into WETH and records it as pending conversion.
-    /// @dev Requires positive msg.value and allowlisted WETH; verifies the exact WETH balance increase.
-    /// No ERC-20 approval is needed. Plain ETH transfers are rejected; pre-existing ETH is not wrapped.
-    /// @return contributionId New contribution ID whose input asset is the configured WETH token.
-    function contributeETH() external payable nonReentrant returns (uint256 contributionId) {
+    /// @notice Wraps and records native ETH, then attempts a signed WETH conversion route.
+    /// @param _quote Operator-authorized route for this donor and ETH amount, or a zero signer to skip conversion.
+    /// @return contributionId Newly recorded contribution ID.
+    /// @return converted Whether the quoted portion converted.
+    function contributeETH(IntakeQuote calldata _quote)
+        external
+        payable
+        nonReentrant
+        returns (uint256 contributionId, bool converted)
+    {
+        contributionId = _receiveETHContribution();
+        converted = _tryIntakeQuote(contributionId, weth, _quote);
+    }
+
+    /// @dev Wraps and records exactly the received ETH.
+    function _receiveETHContribution() private returns (uint256) {
         if (!assetAllowed[weth]) revert AssetNotAllowed(weth);
         if (msg.value == 0) revert InvalidAmount();
 
@@ -187,6 +273,73 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         emit ContributionReceived(contributionId, msg.sender, asset, amount);
     }
 
+    /// @dev Bounds signed-plan execution and preserves the recorded contribution if it reverts.
+    function _tryIntakeQuote(uint256 _contributionId, address _asset, IntakeQuote calldata _quote)
+        private
+        returns (bool)
+    {
+        if (
+            _quote.signer == address(0) || _asset == usdc || conversionPaused || _quote.plan.primary.data.length > 8192
+                || _quote.plan.fallbackRoute.data.length > 8192 || _quote.signature.length > 4096
+        ) return false;
+
+        uint256 availableGas = gasleft();
+        if (availableGas <= INTAKE_GAS_RESERVE) return false;
+        uint256 executionGas = safeguards.executionGasLimit;
+        uint256 attempts = _quote.plan.fallbackRoute.backend == RoutedConversion.Backend.None ? 1 : 2;
+        uint256 budget =
+            INTAKE_ROUTE_VALIDATION_GAS + attempts * (executionGas + executionGas / 63 + 30_000) + INTAKE_GAS_RESERVE;
+        uint256 forwardGas = availableGas - INTAKE_GAS_RESERVE;
+        if (forwardGas > budget) forwardGas = budget;
+        try this.executeIntakeQuote{gas: forwardGas}(_contributionId, _quote) returns (bool converted) {
+            return converted;
+        } catch {
+            return false;
+        }
+    }
+
+    /// @notice Verifies an operator quote and attempts its routes inside the intake rollback boundary.
+    /// @param _contributionId Contribution already recorded by this transaction.
+    /// @param _quote Single-use, donor-bound authorization with a zero contribution ID in its plan.
+    /// @return Whether the quoted input portion settled.
+    function executeIntakeQuote(uint256 _contributionId, IntakeQuote calldata _quote) external returns (bool) {
+        if (msg.sender != address(this)) revert OnlySelf();
+        if (_quote.signer != foundationAddress && !conversionOperators[_quote.signer]) return false;
+        if (_quote.plan.contributionId != 0) return false;
+
+        Contribution storage contribution = contributions[_contributionId];
+        bytes32 domain = keccak256(
+            abi.encode(
+                INTAKE_DOMAIN_TYPEHASH,
+                keccak256("FoundationGrantTreasury"),
+                keccak256("1"),
+                block.chainid,
+                address(this)
+            )
+        );
+        bytes32 structHash = keccak256(
+            abi.encode(
+                INTAKE_QUOTE_TYPEHASH,
+                _quote.signer,
+                contribution.contributor,
+                contribution.asset,
+                contribution.amount,
+                keccak256(abi.encode(_quote.plan)),
+                _quote.salt
+            )
+        );
+        bytes32 digest = keccak256(abi.encodePacked(hex"1901", domain, structHash));
+        if (_usedIntakeQuotes[digest] || !SignatureChecker.isValidSignatureNow(_quote.signer, digest, _quote.signature))
+        {
+            return false;
+        }
+
+        _usedIntakeQuotes[digest] = true;
+        RoutedConversion.Plan memory plan = _quote.plan;
+        plan.contributionId = _contributionId;
+        return _attemptRoutedConversion(plan);
+    }
+
     /// @notice Enables or disables an asset for contribution intake and conversion.
     /// @dev Foundation only. The token must have code. Disabling preserves pending balances and records;
     /// disabling WETH also blocks native ETH contributions. No refund or conversion is triggered.
@@ -198,25 +351,20 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         emit AssetAllowlistUpdated(token, allowed);
     }
 
-    /// @notice Configures compatible V3 router, QuoterV2, and factory endpoints.
-    /// @dev Foundation only and requires conversions to be paused. Endpoints must have code and the
-    /// router/quoter must report the configured factory. Pool approvals persist; this does not unpause.
-    /// @param integration Reviewed original V3 SwapRouter, QuoterV2, and factory configuration.
-    function setConversionIntegration(AssetConversion.Integration calldata integration) external onlyByFoundation {
-        if (!conversionPaused) revert ConversionUnavailable();
-        AssetConversion.validateIntegration(integration);
-        conversionIntegration = integration;
-        emit ConversionIntegrationUpdated(integration.router, integration.quoter, integration.factory);
-    }
-
     /// @notice Updates shared conversion limits after validating their ranges.
     /// @dev Foundation only. Percentage fields use 1e18 = 100% and must be below 1e18. Other required
     /// limits must be positive; execution gas must be between 100,000 and 5,000,000 inclusive.
     /// @param limits Shared pricing, liquidity, deadline, retry, and execution-gas settings.
     function setSafeguards(AssetConversion.Safeguards calldata limits) external onlyByFoundation {
-        AssetConversion.validateSafeguards(limits);
-        safeguards = limits;
-        emit SafeguardsUpdated(limits);
+        _setSafeguards(limits);
+    }
+
+    /// @dev Shares safeguard validation and events between initialization and Foundation updates.
+    /// @param _limits Conversion limits to validate and store.
+    function _setSafeguards(AssetConversion.Safeguards calldata _limits) private {
+        AssetConversion.validateSafeguards(_limits);
+        safeguards = _limits;
+        emit SafeguardsUpdated(_limits);
     }
 
     /// @notice Grants or revokes permission to submit conversion attempts.
@@ -225,48 +373,89 @@ contract FoundationGrantTreasury is ReentrancyGuard {
     /// @param operator Nonzero service or wallet address whose permission is being changed.
     /// @param allowed True to authorize conversion attempts; false to revoke that permission.
     function setConversionOperator(address operator, bool allowed) external onlyByFoundation {
-        if (operator == address(0)) revert InvalidAddress();
-        conversionOperators[operator] = allowed;
-        emit ConversionOperatorUpdated(operator, allowed);
+        _setConversionOperator(operator, allowed);
     }
 
-    /// @notice Enables or disables a direct input-token/USDC pool for conversion.
-    /// @dev Foundation only. Enabling verifies pool tokens and configured factory membership. Disabling
-    /// skips route validation, so an obsolete pool can be revoked; no funds or pending records are changed.
-    /// @param asset Input token expected in the pool; used for validation when enabling.
-    /// @param pool Pool address whose conversion approval is being changed.
-    /// @param allowed True to enable the validated pool; false to revoke it.
-    function setConversionPool(address asset, address pool, bool allowed) external onlyByFoundation {
-        if (allowed) {
-            AssetConversion.validateRoute(conversionIntegration, AssetConversion.Request(asset, usdc, pool, 0, 0));
-        }
-        conversionPools[pool] = allowed;
-        emit ConversionPoolUpdated(pool, allowed);
+    /// @dev Shares operator validation and events between initialization and Foundation updates.
+    /// @param _operator Nonzero conversion operator.
+    /// @param _allowed Whether the operator can submit conversions.
+    function _setConversionOperator(address _operator, bool _allowed) private {
+        if (_operator == address(0)) revert InvalidAddress();
+        conversionOperators[_operator] = _allowed;
+        emit ConversionOperatorUpdated(_operator, _allowed);
     }
 
     /// @notice Pauses or resumes conversion attempts without stopping contributions.
     /// @dev Foundation only. Resuming requires configured integration endpoints and safeguards.
-    /// Pending contributions, accounting, pool approvals, and operator permissions are preserved.
+    /// Pending contributions, accounting, routing configuration, and operator permissions are preserved.
     /// @param paused True to stop conversions; false to resume configured conversions.
     function setConversionPaused(bool paused) external onlyByFoundation {
-        if (!paused && (conversionIntegration.router == address(0) || safeguards.twapWindow == 0)) {
+        if (!paused && (safeguards.twapWindow == 0 || _routing.integration.universalRouter == address(0))) {
             revert ConversionUnavailable();
         }
         conversionPaused = paused;
         emit ConversionPauseUpdated(paused);
     }
 
-    /// @notice Attempts conversion of one portion of an existing pending contribution into USDC.
-    /// @dev Foundation or authorized operator only. Validates eligibility, pool, portion, deadline, and
-    /// outer gas budget before a guarded, gas-bounded self-call. A caught inner failure rolls back swaps
-    /// and approvals, records a cooldown, and returns false. Outer validation errors revert without a
-    /// new cooldown. Successful portions credit actual USDC and leave any remainder pending.
-    /// @param contributionId Existing pending contribution ID whose input will be spent.
-    /// @param pool Approved direct pool for the contribution's input token and fixed USDC.
-    /// @param amountIn Positive input portion, no greater than the contribution's remainingInput.
-    /// @param deadline Unix timestamp at or after execution time and within maxDeadlineDelay.
-    /// @return success True after settlement; false after a caught failure and recorded retry delay.
-    function attemptConversion(uint256 contributionId, address pool, uint256 amountIn, uint256 deadline)
+    /// @notice Configures reviewed 1inch and Universal Router endpoints while conversions are paused.
+    /// @param _integration Router, V2 factory, V4 state lens and V4 quoter addresses; runtime hashes are pinned.
+    function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
+        if (!conversionPaused) revert ConversionUnavailable();
+        _setRoutingIntegration(_integration);
+    }
+
+    /// @dev Validates, pins, and emits routing endpoints during initialization or a paused update.
+    /// @param _integration Routing endpoints to install.
+    function _setRoutingIntegration(RoutedConversion.Integration calldata _integration) private {
+        RoutedConversion.configure(_routing, _integration);
+        emit RoutingIntegrationUpdated(_integration);
+    }
+
+    /// @notice Changes an intermediate-token or V4-hook permission while paused.
+    /// @param _kind Permission class; hooks are pinned to their current runtime code.
+    /// @param _target Address whose permission changes.
+    /// @param _allowed True to grant permission; false to revoke it.
+    function setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed)
+        external
+        onlyByFoundation
+    {
+        if (!conversionPaused) revert ConversionUnavailable();
+        _setRoutingPermission(_kind, _target, _allowed);
+    }
+
+    /// @dev Shares permission validation and events between initialization and paused updates.
+    /// @param _kind Permission class.
+    /// @param _target Token or hook whose permission changes.
+    /// @param _allowed Whether to grant the permission.
+    function _setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed) private {
+        RoutedConversion.setPermission(_routing, _kind, _target, _allowed);
+        emit RoutingPermissionUpdated(_kind, _target, _allowed);
+    }
+
+    /// @notice Reads the installed routed-execution endpoints.
+    /// @return Current routed integration, or zero addresses before configuration.
+    function getRoutingIntegration() external view returns (RoutedConversion.Integration memory) {
+        return _routing.integration;
+    }
+
+    /// @notice Reads routing permissions for service discovery and deployment verification.
+    /// @param _kind Permission class.
+    /// @param _target Token or hook address.
+    /// @return Permission marker (one for an intermediate) or pinned hook runtime hash; zero means disabled.
+    function routingPermission(RoutedConversion.Permission _kind, address _target) external view returns (bytes32) {
+        if (_kind == RoutedConversion.Permission.Intermediate) {
+            return _routing.intermediateIndexes[_target] != 0 ? bytes32(uint256(1)) : bytes32(0);
+        }
+        if (_kind == RoutedConversion.Permission.Reserved) return bytes32(0);
+        return _routing.hooks[_target];
+    }
+
+    /// @notice Attempts one route and, after atomic rollback on failure, an optional independent Uniswap fallback.
+    /// @dev Common reference validation precedes both attempts. Invalid references/payloads revert without cooldown.
+    /// Only an overall execution failure creates a retry delay. Successful accounting occurs once, on measured USDC.
+    /// @param _plan Contribution, exact portion (at most uint128), deadline, minimum and prebuilt candidates.
+    /// @return success Whether one candidate settled successfully.
+    function attemptRoutedConversion(RoutedConversion.Plan calldata _plan)
         external
         nonReentrant
         returns (bool success)
@@ -274,50 +463,106 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         if (msg.sender != foundationAddress && !conversionOperators[msg.sender]) {
             revert OnlyConversionOperator();
         }
-        if (conversionPaused) revert ConversionUnavailable();
-        Contribution storage contribution = contributions[contributionId];
-        if (contribution.id == 0 || contribution.status != Status.Pending) revert InvalidContribution();
-        if (!assetAllowed[contribution.asset]) revert AssetNotAllowed(contribution.asset);
-        if (amountIn == 0 || amountIn > contribution.remainingInput) revert InvalidAmount();
-        if (block.timestamp < contribution.nextAttemptAt) revert ConversionNotEligible();
-        if (!conversionPools[pool]) revert AssetConversion.InvalidRoute();
-        AssetConversion.Request memory request =
-            AssetConversion.Request(contribution.asset, usdc, pool, amountIn, deadline);
-        AssetConversion.validateRoute(conversionIntegration, request);
-        if (deadline < block.timestamp || deadline - block.timestamp > safeguards.maxDeadlineDelay) {
-            revert AssetConversion.InvalidDeadline();
-        }
-        uint256 executionGas = safeguards.executionGasLimit;
-        // Cover EIP-150 forwarding and preserve gas for cooldown/event writes after an inner OOG.
-        if (gasleft() < executionGas + executionGas / 63 + 100_000) revert InsufficientExecutionGas();
-        try this.executeSwap{gas: executionGas}(request) returns (uint256 proceeds) {
-            contribution.remainingInput -= amountIn;
-            contribution.cumulativeUSDC += proceeds;
-            contribution.nextAttemptAt = contribution.remainingInput == 0 ? 0 : block.timestamp;
-            if (contribution.remainingInput == 0) contribution.status = Status.Converted;
-            pendingBalances[contribution.asset] -= amountIn;
-            availableUSDC += proceeds;
-            emit ContributionConverted(
-                contributionId, contribution.asset, amountIn, proceeds, contribution.remainingInput
-            );
-            return true;
-        } catch {
-            // Do not copy unbounded revert data from external integrations.
-            contribution.nextAttemptAt = block.timestamp + safeguards.retryDelay;
-            failedAttempts[contributionId]++;
-            emit ConversionFailed(contributionId, contribution.nextAttemptAt);
-            return false;
-        }
+        return _attemptRoutedConversion(_plan);
     }
 
-    /// @notice Executes the atomic swap portion of a conversion attempt.
-    /// @dev Self-only helper called under attemptConversion's reentrancy guard. This function does not
-    /// update contribution accounting; reverting rolls back approvals and all inner swap effects.
-    /// @param request Input asset, fixed USDC, validated pool, input portion, and bounded deadline.
-    /// @return proceeds Actual increase in the treasury's USDC balance, in USDC base units.
-    function executeSwap(AssetConversion.Request calldata request) external returns (uint256 proceeds) {
+    /// @dev Validates and settles an operator retry or an authenticated intake route.
+    function _attemptRoutedConversion(RoutedConversion.Plan memory _plan) private returns (bool) {
+        if (conversionPaused || _routing.integration.universalRouter == address(0)) revert ConversionUnavailable();
+        Contribution storage contribution = contributions[_plan.contributionId];
+        if (contribution.id == 0 || contribution.status != Status.Pending) revert InvalidContribution();
+        if (!assetAllowed[contribution.asset]) revert AssetNotAllowed(contribution.asset);
+        if (
+            _plan.amountIn == 0 || _plan.amountIn > contribution.remainingInput || _plan.amountIn > type(uint128).max
+                || _plan.minimumUSDC == 0
+        ) revert InvalidAmount();
+        if (block.timestamp < contribution.nextAttemptAt) revert ConversionNotEligible();
+        if (_plan.deadline < block.timestamp || _plan.deadline - block.timestamp > safeguards.maxDeadlineDelay) {
+            revert AssetConversion.InvalidDeadline();
+        }
+        AssetConversion.Request memory request =
+            AssetConversion.Request(contribution.asset, usdc, _plan.amountIn, _plan.deadline);
+        uint256 minimum = RoutedConversion.minimumOutput(_routing, request, safeguards, _plan.minimumUSDC);
+        if (_plan.fallbackRoute.backend == RoutedConversion.Backend.OneInch) {
+            revert RoutedConversion.UnsupportedBackend();
+        }
+        RoutedConversion.validate(_routing, _plan.primary, contribution.asset, usdc, _plan.amountIn, minimum);
+        bool hasFallback = _plan.fallbackRoute.backend != RoutedConversion.Backend.None;
+        if (hasFallback) {
+            RoutedConversion.validate(_routing, _plan.fallbackRoute, contribution.asset, usdc, _plan.amountIn, minimum);
+        }
+        uint256 executionGas = safeguards.executionGasLimit;
+        uint256 attempts = hasFallback ? 2 : 1;
+        if (gasleft() < attempts * (executionGas + executionGas / 63 + 30_000) + 150_000) {
+            revert InsufficientExecutionGas();
+        }
+        try this.executeRoutedSwap{gas: executionGas}(_plan.primary, request, minimum) returns (uint256 proceeds) {
+            _settleRouted(_plan.contributionId, _plan.amountIn, proceeds, _plan.primary.backend, false);
+            return true;
+        } catch {
+            emit RouteAttemptFailed(_plan.contributionId, _plan.primary.backend);
+        }
+        if (hasFallback) {
+            try this.executeRoutedSwap{gas: executionGas}(_plan.fallbackRoute, request, minimum) returns (
+                uint256 proceeds
+            ) {
+                _settleRouted(_plan.contributionId, _plan.amountIn, proceeds, _plan.fallbackRoute.backend, true);
+                return true;
+            } catch {
+                emit RouteAttemptFailed(_plan.contributionId, _plan.fallbackRoute.backend);
+            }
+        }
+        _recordConversionFailure(_plan.contributionId, contribution);
+        return false;
+    }
+
+    /// @dev Applies the shared retry delay after a failed execution attempt.
+    /// @param _contributionId Contribution whose execution failed.
+    /// @param _contribution Stored pending contribution.
+    function _recordConversionFailure(uint256 _contributionId, Contribution storage _contribution) private {
+        _contribution.nextAttemptAt = block.timestamp + safeguards.retryDelay;
+        failedAttempts[_contributionId]++;
+        emit ConversionFailed(_contributionId, _contribution.nextAttemptAt);
+    }
+
+    /// @notice Executes a route inside the outer attempt's rollback boundary.
+    /// @param _route Validated backend payload.
+    /// @param _request Input-bound portion and deadline.
+    /// @param _minimum Common TWAP/impact/plan floor; it cannot be reduced by fallback.
+    /// @return Measured USDC proceeds.
+    function executeRoutedSwap(
+        RoutedConversion.Route calldata _route,
+        AssetConversion.Request calldata _request,
+        uint256 _minimum
+    ) external returns (uint256) {
         if (msg.sender != address(this)) revert OnlySelf();
-        return AssetConversion.execute(conversionIntegration, safeguards, request);
+        return RoutedConversion.execute(_routing, _route, safeguards, _request, _minimum);
+    }
+
+    /// @dev Credits a settled routed portion exactly once and leaves any remainder immediately eligible.
+    /// @param _contributionId Contribution being settled.
+    /// @param _amountIn Exact input spent.
+    /// @param _proceeds Measured USDC settlement.
+    /// @param _backend Successful backend.
+    /// @param _fallback Whether the second candidate succeeded.
+    function _settleRouted(
+        uint256 _contributionId,
+        uint256 _amountIn,
+        uint256 _proceeds,
+        RoutedConversion.Backend _backend,
+        bool _fallback
+    ) private {
+        Contribution storage contribution = contributions[_contributionId];
+        contribution.remainingInput -= _amountIn;
+        contribution.cumulativeUSDC += _proceeds;
+        contribution.nextAttemptAt = contribution.remainingInput == 0 ? 0 : block.timestamp;
+        if (contribution.remainingInput == 0) contribution.status = Status.Converted;
+        pendingBalances[contribution.asset] -= _amountIn;
+        availableUSDC += _proceeds;
+        emit ContributionConverted(
+            _contributionId, contribution.asset, _amountIn, _proceeds, contribution.remainingInput
+        );
+        emit RouteSettled(_contributionId, _backend, _fallback);
     }
 
     /// @notice Registers an immutable grant payment ticket without reserving USDC.
@@ -332,6 +577,36 @@ contract FoundationGrantTreasury is ReentrancyGuard {
         external
         onlyByFoundation
         nonReentrant
+        returns (uint256 ticketId)
+    {
+        return _createTicket(_recipient, _amount, _applicationHash);
+    }
+
+    /// @notice Registers multiple grant payment tickets in one transaction without reserving USDC.
+    /// @dev Foundation only. A failed entry reverts the whole batch. Each ticket emits TicketCreated.
+    /// @param _tickets Nonempty list of ticket details in creation order.
+    /// @return ticketIds Sequential IDs in the same order as the input.
+    function createTickets(TicketInput[] calldata _tickets)
+        external
+        onlyByFoundation
+        nonReentrant
+        returns (uint256[] memory ticketIds)
+    {
+        if (_tickets.length == 0) revert EmptyTicketBatch();
+        ticketIds = new uint256[](_tickets.length);
+        for (uint256 index; index < _tickets.length; ++index) {
+            TicketInput calldata input = _tickets[index];
+            ticketIds[index] = _createTicket(input.recipient, input.amount, input.applicationHash);
+        }
+    }
+
+    /// @dev Validates and records one pending ticket using the shared ticket ID sequence.
+    /// @param _recipient USDC recipient.
+    /// @param _amount Payment amount in USDC base units.
+    /// @param _applicationHash Hash linking the ticket to the application or award.
+    /// @return ticketId Newly allocated ticket ID.
+    function _createTicket(address _recipient, uint256 _amount, bytes32 _applicationHash)
+        private
         returns (uint256 ticketId)
     {
         if (_recipient == address(0) || _recipient == address(this)) revert InvalidRecipient();
