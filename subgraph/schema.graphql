@@ -1,0 +1,181 @@
+enum ContributionStatus { PENDING CONVERTED }
+enum TicketStatus { PENDING PAID CANCELLED }
+enum AttemptStatus { EXECUTING SETTLED FAILED }
+
+type Treasury @entity(immutable: false) {
+  id: ID!
+  address: Bytes!
+  foundation: Bytes!
+  usdc: Bytes!
+  weth: Bytes!
+  conversionPaused: Boolean!
+  availableUSDC: BigInt!
+  totalDirectUSDC: BigInt!
+  totalConvertedUSDC: BigInt!
+  totalPaidUSDC: BigInt!
+  pendingTicketUSDC: BigInt!
+  contributionCount: BigInt!
+  ticketCount: BigInt!
+  implementation: Bytes
+  initializedVersion: BigInt
+  safeguards: Operation
+  integration: Operation
+  lastBlock: BigInt!
+  lastTimestamp: BigInt!
+  contributions: [Contribution!]! @derivedFrom(field: "treasury")
+  tickets: [Ticket!]! @derivedFrom(field: "treasury")
+  assets: [Asset!]! @derivedFrom(field: "treasury")
+  operators: [Operator!]! @derivedFrom(field: "treasury")
+  permissions: [RoutingPermission!]! @derivedFrom(field: "treasury")
+  operations: [Operation!]! @derivedFrom(field: "treasury")
+}
+
+type Asset @entity(immutable: false) {
+  id: ID!
+  treasury: Treasury!
+  address: Bytes!
+  allowed: Boolean!
+  totalContributed: BigInt!
+  pendingBalance: BigInt!
+  updatedAtBlock: BigInt!
+}
+
+type Operator @entity(immutable: false) {
+  id: ID!
+  treasury: Treasury!
+  address: Bytes!
+  allowed: Boolean!
+  updatedAtBlock: BigInt!
+}
+
+type RoutingPermission @entity(immutable: false) {
+  id: ID!
+  treasury: Treasury!
+  kind: Int!
+  target: Bytes!
+  allowed: Boolean!
+  updatedAtBlock: BigInt!
+}
+
+type Contribution @entity(immutable: false) {
+  id: ID!
+  treasury: Treasury!
+  contributionId: BigInt!
+  contributor: Bytes!
+  asset: Asset!
+  amount: BigInt!
+  timestamp: BigInt!
+  remainingInput: BigInt!
+  cumulativeUSDC: BigInt!
+  nextAttemptAt: BigInt!
+  status: ContributionStatus!
+  failedAttempts: BigInt!
+  attemptCount: BigInt!
+  transactionHash: Bytes!
+  updatedAtBlock: BigInt!
+  attempts: [ConversionAttempt!]! @derivedFrom(field: "contribution")
+}
+
+type ConversionAttempt @entity(immutable: false) {
+  id: ID!
+  treasury: Treasury!
+  contribution: Contribution!
+  sequence: BigInt!
+  transactionHash: Bytes!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  status: AttemptStatus!
+  inputSpent: BigInt!
+  usdcReceived: BigInt!
+  settledBackend: Int
+  usedFallback: Boolean
+  nextAttemptAt: BigInt
+  operations: [Operation!]! @derivedFrom(field: "attempt")
+}
+
+type Ticket @entity(immutable: false) {
+  id: ID!
+  treasury: Treasury!
+  ticketId: BigInt!
+  recipient: Bytes!
+  amount: BigInt!
+  applicationHash: Bytes!
+  status: TicketStatus!
+  createdAt: BigInt!
+  createdAtBlock: BigInt!
+  creationTransaction: Bytes!
+  paidAt: BigInt
+  paymentTransaction: Bytes
+  cancelledAt: BigInt
+  cancellationTransaction: Bytes
+}
+
+enum OperationType {
+  ASSET_ALLOWLIST_UPDATED
+  CONTRIBUTION_CONVERTED
+  CONTRIBUTION_RECEIVED
+  CONVERSION_FAILED
+  CONVERSION_OPERATOR_UPDATED
+  CONVERSION_PAUSE_UPDATED
+  GRANT_PAID
+  INITIALIZED
+  ROUTE_ATTEMPT_FAILED
+  ROUTE_SETTLED
+  ROUTING_INTEGRATION_UPDATED
+  ROUTING_PERMISSION_UPDATED
+  SAFEGUARDS_UPDATED
+  TICKET_CANCELLED
+  TICKET_CREATED
+  UPGRADED
+}
+
+type Operation @entity(immutable: true) {
+  id: Bytes!
+  treasury: Treasury!
+  type: OperationType!
+  sequence: BigInt!
+  transactionHash: Bytes!
+  logIndex: BigInt!
+  blockNumber: BigInt!
+  timestamp: BigInt!
+  sender: Bytes!
+  contribution: Contribution
+  ticket: Ticket
+  attempt: ConversionAttempt
+  token: Bytes
+  allowed: Boolean
+  contributionId: BigInt
+  asset: Bytes
+  inputSpent: BigInt
+  usdcReceived: BigInt
+  remainingInput: BigInt
+  contributor: Bytes
+  amount: BigInt
+  nextAttemptAt: BigInt
+  operator: Bytes
+  paused: Boolean
+  ticketId: BigInt
+  recipient: Bytes
+  version: BigInt
+  backend: Int
+  usedFallback: Boolean
+  integrationOneInchRouter: Bytes
+  integrationUniversalRouter: Bytes
+  integrationV2Factory: Bytes
+  integrationV4StateView: Bytes
+  integrationV4Quoter: Bytes
+  integrationV3Quoter: Bytes
+  integrationV3Factory: Bytes
+  kind: Int
+  target: Bytes
+  safeguardsSlippage: BigInt
+  safeguardsMaxPriceImpact: BigInt
+  safeguardsMaxDeviation: BigInt
+  safeguardsTwapWindow: BigInt
+  safeguardsMaxDeadlineDelay: BigInt
+  safeguardsRetryDelay: BigInt
+  safeguardsExecutionGasLimit: BigInt
+  safeguardsMinLiquidity: BigInt
+  applicationHash: Bytes
+  implementation: Bytes
+}
