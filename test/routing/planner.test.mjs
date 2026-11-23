@@ -18,7 +18,7 @@ const response=(changes={})=>({tx:{to:router,value:'0',data:aggregation.encodeFu
 test('discovery considers fee tiers and approved intermediate paths within a strict work budget',()=>{
   const candidates=discoverPaths(asset,usdc,[bridge],[500,3000],32);
   assert(candidates.some(candidate=>candidate.path.tokens.length===3));
-  assert(candidates.some(candidate=>candidate.backend===BACKEND.V2));
+  assert(candidates.every(candidate=>candidate.backend===BACKEND.V3));
   assert(candidates.some(candidate=>candidate.path.fees.includes(500)));
   assert.equal(discoverPaths(asset,usdc,[bridge],[100,500,3000,10000],3).length,3);
   assert.throws(()=>discoverPaths(asset,usdc,[],[],32));
@@ -33,17 +33,17 @@ test('path ABI and V3 fee/token packing match contract encoding',()=>{
   assert.equal((packedV3(path).length-2)/2,66);
 });
 
-test('net USDC selection can prefer native routing despite a better gross aggregation quote',()=>{
+test('1inch stays primary even when V3 has better output after gas',()=>{
   const selected=selectCandidates([
     {backend:BACKEND.ONE_INCH,data:'one',expectedOut:1001_000000n,estimatedGas:500000n},
     {backend:BACKEND.V3,data:'v3',expectedOut:1000_000000n,estimatedGas:100000n},
   ],1_000000000n,3000_000000n,10n**16n);
-  assert.equal(selected.primary.backend,BACKEND.V3);
-  assert.equal(selected.fallback,undefined);
-  assert.equal(selected.minimum,990_000000n);
+  assert.equal(selected.primary.backend,BACKEND.ONE_INCH);
+  assert.equal(selected.fallback.backend,BACKEND.V3);
+  assert.equal(selected.minimum,990_990000n);
 });
 
-test('fallback is native, distinct, and cannot weaken the common output floor',()=>{
+test('fallback is V3, distinct, and cannot weaken the common output floor',()=>{
   const selected=selectCandidates([
     {backend:BACKEND.ONE_INCH,data:'one',expectedOut:1000n,estimatedGas:1n},
     {backend:BACKEND.V3,data:'v3',expectedOut:995n,estimatedGas:1n},
@@ -89,4 +89,35 @@ test('API requests are authenticated only at the fixed endpoint and never follow
 test('no fallback is encoded as None and empty bytes',()=>{
   const selected=selectCandidates([{backend:BACKEND.V3,data:'0xab',expectedOut:1000n,estimatedGas:1n}],0n,0n,0n);
   assert.deepEqual(buildPlan(1n,1n,1n,selected).fallbackRoute,{backend:BACKEND.NONE,data:'0x'});
+});
+
+test('V2 and V4 cannot become primary or fallback even with better quotes', () => {
+  const alternatives = [
+    { backend: BACKEND.V2, data: 'v2', expectedOut: 2000n, estimatedGas: 1n },
+    { backend: BACKEND.V4, data: 'v4', expectedOut: 3000n, estimatedGas: 1n },
+  ];
+  const v3 = { backend: BACKEND.V3, data: 'v3', expectedOut: 1000n, estimatedGas: 1n };
+  const selected = selectCandidates([...alternatives, v3], 0n, 0n, 0n);
+  assert.equal(selected.primary.backend, BACKEND.V3);
+  assert.equal(selected.fallback, undefined);
+  assert.throws(() => selectCandidates(alternatives, 0n, 0n, 0n), /No eligible route quotes/);
+});
+
+test('V3 below the common minimum is excluded from fallback', () => {
+  const selected = selectCandidates([
+    { backend: BACKEND.ONE_INCH, data: 'one', expectedOut: 1000n, estimatedGas: 1n },
+    { backend: BACKEND.V3, data: 'v3', expectedOut: 980n, estimatedGas: 1n },
+  ], 0n, 0n, 10n ** 16n);
+  assert.equal(selected.primary.backend, BACKEND.ONE_INCH);
+  assert.equal(selected.minimum, 990n);
+  assert.equal(selected.fallback, undefined);
+});
+
+test('V3 alternatives are ranked by output after gas', () => {
+  const selected = selectCandidates([
+    { backend: BACKEND.V3, data: 'costly', expectedOut: 1001_000000n, estimatedGas: 500000n },
+    { backend: BACKEND.V3, data: 'cheap', expectedOut: 1000_000000n, estimatedGas: 100000n },
+  ], 1_000000000n, 3000_000000n, 10n ** 16n);
+  assert.equal(selected.primary.data, 'cheap');
+  assert.equal(selected.fallback.data, 'costly');
 });

@@ -1,41 +1,16 @@
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { AbiCoder, Contract, JsonRpcProvider, Wallet, getAddress, hexlify, keccak256, randomBytes, ZeroAddress } from 'ethers';
-import { BACKEND, SCALE, discoverPaths, encodePath, packedV3, oneInchRequest, validateAggregationResponse, selectCandidates, buildPlan } from './planner.mjs';
+import { AbiCoder, Contract, JsonRpcProvider, Wallet, getAddress, hexlify, keccak256, randomBytes } from 'ethers';
+import { BACKEND, SCALE, discoverPaths, packedV3, oneInchRequest, validateAggregationResponse, selectCandidates, buildPlan } from './planner.mjs';
 
 const V3 = ['function quoteExactInput(bytes,uint256) returns(uint256,uint160[],uint32[],uint256)',
   'function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,uint24 fee,uint160 sqrtPriceLimitX96)) returns(uint256,uint160,uint32,uint256)'];
-const V2_FACTORY = ['function getPair(address,address) view returns(address)'];
-const V2_PAIR = ['function getReserves() view returns(uint112,uint112,uint32)', 'function token0() view returns(address)'];
-const V4_QUOTER = ['function quoteExactInput((address exactCurrency,(address intermediateCurrency,uint24 fee,int24 tickSpacing,address hooks,bytes hookData)[] path,uint128 exactAmount)) returns(uint256,uint256)'];
 const json = value => JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item, 2);
 
-/** Quotes a typed native path; all quotes remain subject to treasury simulation and onchain validation. */
+/** Quote a direct V3 alternative, subject to treasury simulation and onchain validation. */
 async function nativeQuote(candidate, amount, context) {
-  if (candidate.backend === BACKEND.V3) {
-    const result = await context.v3.quoteExactInput.staticCall(packedV3(candidate.path), amount);
-    return { ...candidate, expectedOut: result[0], estimatedGas: result[3] + 160000n };
-  }
-  if (candidate.backend === BACKEND.V4) {
-    const path = candidate.path;
-    const keys = path.fees.map((fee, index) => ({ intermediateCurrency: path.tokens[index + 1], fee,
-      tickSpacing: path.tickSpacings[index], hooks: path.hooks[index], hookData: path.hookData[index] }));
-    const result = await context.v4.quoteExactInput.staticCall({ exactCurrency: path.tokens[0], path: keys, exactAmount: amount });
-    return { ...candidate, expectedOut: result[0], estimatedGas: result[1] + 180000n };
-  }
-  let expectedOut = amount;
-  for (let index = 0; index + 1 < candidate.path.tokens.length; index++) {
-    const input = candidate.path.tokens[index], output = candidate.path.tokens[index + 1];
-    const pairAddress = await context.v2.getPair(input, output);
-    if (pairAddress === ZeroAddress) throw new Error('Missing V2 pair');
-    const pair = context.contractFactory ? context.contractFactory(pairAddress, V2_PAIR) : new Contract(pairAddress, V2_PAIR, context.provider);
-    const [reserves, token0] = await Promise.all([pair.getReserves(), pair.token0()]);
-    const [inputReserve, outputReserve] = getAddress(input) === getAddress(token0) ? reserves : [reserves[1], reserves[0]];
-    if (!inputReserve || !outputReserve) throw new Error('Empty V2 pair');
-    const withFee = expectedOut * 997n;
-    expectedOut = withFee * outputReserve / (inputReserve * 1000n + withFee);
-  }
-  return { ...candidate, expectedOut, estimatedGas: 180000n + BigInt(candidate.path.tokens.length - 2) * 80000n };
+  const result = await context.v3.quoteExactInput.staticCall(packedV3(candidate.path), amount);
+  return { ...candidate, expectedOut: result[0], estimatedGas: result[3] + 160000n };
 }
 
 /** Builds and simulates one portion. Returns no plan if markets, references, or route policy block it. */
@@ -95,8 +70,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
   const { treasury, provider, config, integration, apiKey } = context;
   const contractFactory = context.contractFactory ?? ((target, abi) => new Contract(target, abi, provider));
   context.v3 = contractFactory(integration.v3Quoter, V3);
-  context.v2 = contractFactory(integration.v2Factory, V2_FACTORY);
-  context.v4 = contractFactory(integration.v4Quoter, V4_QUOTER);
   const usdc = await treasury.usdc(), weth = await treasury.weth();
   const feeData = await provider.getFeeData();
   const gasPrice = feeData.maxFeePerGas ?? feeData.gasPrice;
@@ -110,9 +83,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
   }
   const native = discoverPaths(contribution.asset, usdc, intermediates,
     config.feeTiers ?? [100, 500, 3000, 10000], config.maxCandidates ?? 32);
-  const v4Paths = (config.v4Paths ?? []).filter(path => getAddress(path.tokens[0]) === getAddress(contribution.asset)
-    && getAddress(path.tokens.at(-1)) === getAddress(usdc));
-  for (const path of v4Paths.slice(0, 16)) native.push({ backend: BACKEND.V4, path, data: encodePath(path) });
   let amount = contribution.remainingInput < (1n << 128n) ? contribution.remainingInput : (1n << 128n) - 1n;
   const maxSearch = config.maxPortionChecks ?? 8;
   if (!Number.isInteger(maxSearch) || maxSearch < 1 || maxSearch > 16) throw new Error('Invalid portion search bound');

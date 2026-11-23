@@ -7,7 +7,7 @@
 3. `RoutedConversion` supports bounded direct/multi-hop Uniswap V3 paths across factory fee tiers without per-pool board approval.
 4. `attemptRoutedConversion` provides a separately gas-bounded primary and optional Uniswap fallback, with atomic rollback and a common minimum.
 5. Typed V2 and V4 paths are implemented. V4 supports initialized ERC-20-denominated pools, with no hook or a separately reviewed, code-pinned hook.
-6. The Node planner compares estimated net USDC quotes, validates and simulates plans, and can run a bounded persistent polling worker.
+6. The Node planner prefers 1inch with an eligible V3 fallback, validates and simulates plans, and can run a bounded persistent polling worker.
 
 Contribution intake, ticket payment, and contribution accounting remain at the treasury address. No deployment, live worker startup, API-key use, or mainnet transaction broadcast is performed by adding this code.
 
@@ -64,7 +64,7 @@ See [1inch API parameters](https://business.1inch.com/portal/documentation/apis/
 
 ## Planner-backed conversion at intake
 
-For the best estimated execution across supported venues, call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. The service compares 1inch and eligible Uniswap V2, V3 and V4 quotes after estimated gas. It signs the selected plan with a currently authorized conversion operator and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
+For 1inch-first execution with a direct Uniswap V3 fallback, call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. The service prefers a valid 1inch quote and selects an eligible Uniswap V3 fallback that meets the same minimum output. If 1inch is unavailable or its calldata is incompatible, it selects V3 directly. V3 alternatives are ranked by output after estimated gas. It signs the selected plan with a currently authorized conversion operator and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
 
 Submit the result from the donor account using `contribute(asset, amount, quote)` or `contributeETH(quote)` with the quoted ETH value and gas limit. The EIP-712 signature binds the quote to the chain, proxy, signer, donor, asset, amount, and complete route plan. The quote includes a unique salt and a deadline. The treasury enforces the same TWAP floor, route checks, and settlement checks as operator retries. Stale, invalid, and reused quotes leave accepted funds pending. If the primary swap fails, the signed plan can specify a Uniswap fallback. If both fail, the normal retry delay applies. Both methods return the contribution ID and whether the quoted portion settled. USDC contributions are credited directly.
 
@@ -127,7 +127,7 @@ Favorable execution above the TWAP is allowed; actual output has a lower bound, 
 
 The authorized conversion operator can submit a generic 1inch route with any executor address. The treasury checks the configured router, outer swap parameters, and final balances. Executor programs are opaque, and the planner’s AMM protocol filter applies off-chain. Internal hops, hooks, fee recipients, and embedded order types remain outside on-chain validation. This differs from the original spec’s per-route validation requirement. The intermediate-token and hook permissions apply to typed Uniswap routes.
 
-The TWAP sources also need economic review: a reference pool's prolonged manipulation can affect its own TWAP. The contract does not prove that an API found the globally best price. The service compares available quotes and gas estimates; onchain enforcement protects authorized input, minimum output, accounting and custody.
+The TWAP sources also need economic review: a reference pool's prolonged manipulation can affect its own TWAP. The contract does not prove that an API found the globally best price. The service prioritizes 1inch and ranks eligible V3 alternatives using quotes and gas estimates; onchain enforcement protects authorized input, minimum output, accounting and custody.
 
 ## Failure behavior
 
@@ -142,7 +142,7 @@ Install the pinned dependencies with `npm ci --ignore-scripts` and build the Sol
 Environment variables:
 
 - `MAINNET_RPC_URL`: Ethereum mainnet RPC; chain ID is checked.
-- `ONE_INCH_API_KEY`: optional Classic Swap credential. If missing/unavailable, native discovery remains usable.
+- `ONE_INCH_API_KEY`: optional Classic Swap credential. If missing/unavailable, direct V3 discovery remains usable.
 - `CONVERSION_PRIVATE_KEY`: required only with explicit `--broadcast`. Never put this value in a config file or source control.
 
 Read-only planning/simulation:
@@ -153,9 +153,9 @@ npm run routing:plan -- --config=config/deployment.json --contribution=1
 
 The output contains the exact treasury transaction and structured plan. It does not send it. Operator submission requires explicitly adding `--broadcast`; continuous bounded polling requires `--watch` instead of `--contribution`. The worker stores an atomic round-robin cursor and rereads authoritative contribution state after restart, so missed events do not lose contributions. It checks at most `batchSize` IDs per cycle and skips terminal, paused, disabled or cooldown entries. It is a polling worker, not a hosted service or managed keeper deployment.
 
-Discovery considers configured fee tiers, approved configured intermediate tokens, and one-to-three-hop V2/V3 candidates within `maxCandidates`. V4 candidates are explicit/indexed PoolKeys in `v4Paths` (tokens, fees, tickSpacings, hooks, hookData); discovery cannot enumerate the entire PoolManager onchain. Configure/index any additional factory fee tiers and eligible PoolKeys as the universe grows. This searches a bounded eligible universe, not literally every pool or every possible split. V4 registry candidates are separately limited to 16. Portion search is bounded and obtains fresh quotes after each reduction.
+Discovery considers configured fee tiers, approved configured intermediate tokens, and one-to-three-hop V3 candidates within `maxCandidates`. Portion search is bounded and obtains fresh quotes after each reduction. The example config allows 1inch to source Uniswap V2, V3 and V4 liquidity through `oneInchProtocols`; direct planner alternatives use V3 only. The contracts continue to support manually supplied typed V2/V3/V4 routes.
 
-The planner compares output net of estimated gas valued through a WETH/USDC quote, requests aggregation calldata with treasury as caller/receiver, checks its envelope and supported generic selector, and simulates `attemptRoutedConversion` from the authorized operator before submission. Unsupported optimized selectors, API errors and invalid programs are dropped; a native candidate can still be selected. No API key or signed response is stored in an onchain quote. Broadcasting waits for confirmations and checks the settlement event rather than assuming receipt success means conversion success.
+The planner prefers 1inch, requests aggregation calldata with treasury as caller/receiver, checks its envelope and supported generic selector, and simulates `attemptRoutedConversion` from the authorized operator before submission. Its V3 fallback must meet the common minimum derived from the primary quote. If no V3 quote meets that floor, the plan has no fallback. Unsupported optimized selectors, API errors and invalid programs are dropped; a V3 candidate can still be selected. Gas estimates for ranking V3 alternatives are valued through a WETH/USDC quote. No API key or signed response is stored in an onchain quote. Broadcasting waits for confirmations and checks the settlement event rather than assuming receipt success means conversion success.
 
 RPC snapshots, gas estimates and the market can change before inclusion; the contract always revalidates. The service needs operator ETH, a valid API plan if aggregation is used, reviewed protocol configuration and operational monitoring. Keep one active signer worker per deployment/state file; external nonce coordination is required for multiple concurrent submitting processes. Persistent queues, private transaction delivery and alert infrastructure can be extended separately.
 
@@ -171,7 +171,7 @@ forge coverage --offline --exclude-tests --report summary --report lcov --report
 python3 script/check_coverage.py .coverage/summary.txt
 ```
 
-Optional real-contract fork tests use `MAINNET_RPC_URL` and `MAINNET_FORK_BLOCK`. At block `26_384_001`, tests passed against deployed 1inch V6, original Universal Router, V2/V3 pools and hookless V4 USDT/USDC liquidity. The 1inch fork test uses a test-only executor that routes through real V3; this verifies the real generic router ABI and settlement, not a live commercial-API route program. API envelopes, unavailable providers, unsupported selectors, gas-adjusted selection and portion reduction have isolated Node tests. Live API route validation still requires your credential.
+Optional real-contract fork tests use `MAINNET_RPC_URL` and `MAINNET_FORK_BLOCK`. At block `26_384_001`, tests passed against deployed 1inch V6, original Universal Router, V2/V3 pools and hookless V4 USDT/USDC liquidity. The 1inch fork test uses a test-only executor that routes through real V3; this verifies the real generic router ABI and settlement, not a live commercial-API route program. API envelopes, unavailable providers, unsupported selectors, 1inch priority, V3 fallback selection and portion reduction have isolated Node tests. Live API route validation still requires your credential.
 
 Local verification passed 102 Solidity tests and 13 Node tests. Foundry measured 100% production coverage across all five source files, including 114/114 branches. Formatting and optimized runtime-size checks passed. The optional mainnet fork suite was skipped in this run.
 

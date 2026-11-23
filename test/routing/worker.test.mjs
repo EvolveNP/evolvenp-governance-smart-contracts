@@ -52,7 +52,7 @@ test('worker reduces unsafe portions with fresh quotes and bounded work',async()
   assert.equal(await planContribution(1n,context),null);
 });
 
-test('worker selects a 1inch executor without a permission lookup', async () => {
+test('worker prefers 1inch even when V3 quotes more output', async () => {
   const { context, contribution, simulations } = fixture();
   context.apiKey = 'test-key';
   context.config.oneInchProtocols = ['UNISWAP_V3'];
@@ -68,7 +68,7 @@ test('worker selects a 1inch executor without a permission lookup', async () => 
   context.fetcher = async url => ({
     ok: true,
     json: async () => url.includes('/quote?')
-      ? { dstAmount: '995', gas: '100000' }
+      ? { dstAmount: '989', gas: '100000' }
       : { tx: { to: context.integration.oneInchRouter, value: '0', data } },
   });
   const result = await planContribution(1n, context);
@@ -78,7 +78,7 @@ test('worker selects a 1inch executor without a permission lookup', async () => 
   assert.equal(simulations.length, 1);
 });
 
-test('intake planner signs and simulates the best supported quote before an ID exists', async () => {
+test('intake planner signs and simulates a preferred 1inch quote before an ID exists', async () => {
   const { context, contribution } = fixture();
   const signer = Wallet.createRandom();
   const donor = address(11);
@@ -101,7 +101,7 @@ test('intake planner signs and simulates the best supported quote before an ID e
     return {
       ok: true,
       json: async () => url.includes('/quote?')
-        ? { dstAmount: '995', gas: '100000' }
+        ? { dstAmount: '989', gas: '100000' }
         : { tx: { to: context.integration.oneInchRouter, value: '0', data } },
     };
   };
@@ -148,4 +148,20 @@ test('worker skips completed, paused, disabled, and cooldown contributions',asyn
   context.treasury.conversionPaused=async()=>true;assert.equal(await planContribution(1n,context),null);
   context.treasury.conversionPaused=async()=>false;context.treasury.assetAllowed=async()=>false;
   assert.equal(await planContribution(1n,context),null);
+});
+
+test('worker returns no plan when both 1inch and V3 are unavailable', async () => {
+  const { context, simulations } = fixture();
+  context.apiKey = 'test-key';
+  context.config.oneInchProtocols = ['UNISWAP_V2', 'UNISWAP_V3', 'UNISWAP_V4'];
+  context.fetcher = async () => ({ ok: false, status: 503 });
+  const factory = context.contractFactory;
+  context.contractFactory = target => {
+    assert.equal(target, context.integration.v3Quoter);
+    const quoter = factory(target);
+    quoter.quoteExactInput.staticCall = async () => { throw new Error('Missing V3 liquidity'); };
+    return quoter;
+  };
+  assert.equal(await planContribution(1n, context), null);
+  assert.equal(simulations.length, 0);
 });
