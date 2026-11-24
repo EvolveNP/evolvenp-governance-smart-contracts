@@ -397,8 +397,8 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit ConversionPauseUpdated(paused);
     }
 
-    /// @notice Configures reviewed 1inch and Universal Router endpoints while conversions are paused.
-    /// @param _integration Router, V2 factory, V4 state lens and V4 quoter addresses; runtime hashes are pinned.
+    /// @notice Configures reviewed V3 router, quoter and factory endpoints while conversions are paused.
+    /// @param _integration Stable integration tuple; inactive protocol endpoints must be zero.
     function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
         _setRoutingIntegration(_integration);
@@ -411,7 +411,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit RoutingIntegrationUpdated(_integration);
     }
 
-    /// @notice Changes an intermediate-token or V4-hook permission while paused.
+    /// @notice Changes V3 intermediate permissions or revokes historical hook permissions while paused.
     /// @param _kind Permission class; hooks are pinned to their current runtime code.
     /// @param _target Address whose permission changes.
     /// @param _allowed True to grant permission; false to revoke it.
@@ -482,10 +482,12 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         }
         AssetConversion.Request memory request =
             AssetConversion.Request(contribution.asset, usdc, _plan.amountIn, _plan.deadline);
+        if (
+            _plan.primary.backend != RoutedConversion.Backend.UniswapV3
+                || (_plan.fallbackRoute.backend != RoutedConversion.Backend.None
+                    && _plan.fallbackRoute.backend != RoutedConversion.Backend.UniswapV3)
+        ) revert RoutedConversion.UnsupportedBackend();
         uint256 minimum = RoutedConversion.minimumOutput(_routing, request, safeguards, _plan.minimumUSDC);
-        if (_plan.fallbackRoute.backend == RoutedConversion.Backend.OneInch) {
-            revert RoutedConversion.UnsupportedBackend();
-        }
         RoutedConversion.validate(_routing, _plan.primary, contribution.asset, usdc, _plan.amountIn, minimum);
         bool hasFallback = _plan.fallbackRoute.backend != RoutedConversion.Backend.None;
         if (hasFallback) {

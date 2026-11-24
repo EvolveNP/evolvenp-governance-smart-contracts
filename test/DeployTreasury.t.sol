@@ -2,21 +2,14 @@
 pragma solidity ^0.8.20;
 
 import {Test} from "forge-std/Test.sol";
+import {VmSafe} from "forge-std/Vm.sol";
 import {DeployTreasury} from "../script/DeployTreasury.s.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {IntakeToken, IntakeWETH} from "./FoundationGrantTreasury.t.sol";
 import {ConversionFactory} from "./ConversionMocks.sol";
-import {
-    RoutingCode,
-    RoutingPathQuoter,
-    RoutingOneInch,
-    RoutingUniversal,
-    RoutingV2Factory,
-    RoutingV4View,
-    RoutingV4Quoter
-} from "./RoutedConversion.t.sol";
+import {RoutingCode, RoutingPathQuoter, RoutingUniversal} from "./RoutedConversion.t.sol";
 
 contract DeploymentSafeMock {
     function getOwners() external pure returns (address[] memory owners) {
@@ -46,18 +39,13 @@ contract DeployTreasuryTest is Test {
         writeAddress(".usdc", usdc);
         writeAddress(".weth", weth);
         address factory = address(new ConversionFactory());
-        address manager = address(new RoutingCode());
-        writeAddress(".integration.oneInchRouter", address(new RoutingOneInch()));
-        writeAddress(".integration.universalRouter", address(new RoutingUniversal(manager)));
-        writeAddress(".integration.v2Factory", address(new RoutingV2Factory()));
-        writeAddress(".integration.v4StateView", address(new RoutingV4View(manager)));
-        writeAddress(".integration.v4Quoter", address(new RoutingV4Quoter(manager)));
+        writeAddress(".integration.universalRouter", address(new RoutingUniversal()));
         writeAddress(".integration.v3Quoter", address(new RoutingPathQuoter(factory)));
         writeAddress(".integration.v3Factory", factory);
         vm.writeJson('["0x0000000000000000000000000000000000001234"]', configPath, ".operators");
         vm.writeJson(
             string.concat(
-                '[{"kind":0,"target":"', vm.toString(usdc), '"},{"kind":2,"target":"', vm.toString(weth), '"}]'
+                '[{"kind":0,"target":"', vm.toString(usdc), '"},{"kind":0,"target":"', vm.toString(weth), '"}]'
             ),
             configPath,
             ".permissions"
@@ -73,8 +61,11 @@ contract DeployTreasuryTest is Test {
         assertEq(libraryAddress, address(RoutedConversion));
         assertGt(libraryAddress.code.length, 0);
         assertGt(implementation.code.length, 0);
-        assertLe(implementation.code.length, 24576);
-        assertLe(libraryAddress.code.length, 24576);
+        // Coverage disables optimization; check deployment limits against the optimized test build.
+        if (!vm.isContext(VmSafe.ForgeContext.Coverage)) {
+            assertLe(implementation.code.length, 24576);
+            assertLe(libraryAddress.code.length, 24576);
+        }
         FoundationGrantTreasury treasury = FoundationGrantTreasury(proxy);
         assertEq(treasury.foundationAddress(), config.foundationSafe);
         assertEq(treasury.usdc(), config.usdc);
@@ -82,7 +73,7 @@ contract DeployTreasuryTest is Test {
         assertTrue(treasury.conversionPaused());
         assertTrue(treasury.conversionOperators(address(0x1234)));
         assertEq(treasury.routingPermission(RoutedConversion.Permission.Intermediate, config.usdc), bytes32(uint256(1)));
-        assertEq(treasury.routingPermission(RoutedConversion.Permission.V4Hook, config.weth), config.weth.codehash);
+        assertEq(treasury.routingPermission(RoutedConversion.Permission.Intermediate, config.weth), bytes32(uint256(1)));
         vm.expectRevert(bytes4(keccak256("InvalidInitialization()")));
         treasury.initialize(config.foundationSafe, config.usdc, config.weth, config.conversion);
         vm.expectRevert(bytes4(keccak256("InvalidInitialization()")));
@@ -142,17 +133,16 @@ contract DeployTreasuryTest is Test {
         writeAddress(".integration.v3Factory", address(new ConversionFactory()));
         vm.expectRevert("V3 factory mismatch");
         runDeployment();
-        writeAddress(".integration.v3Factory", config.conversion.integration.v3Factory);
-        writeAddress(".integration.v4StateView", address(new RoutingV4View(address(new RoutingCode()))));
-        vm.expectRevert("V4 PoolManager mismatch");
-        runDeployment();
+        config.conversion.integration.v4StateView = address(new RoutingCode());
+        vm.expectRevert("Inactive protocol endpoints must be zero");
+        script.validate(config);
     }
 
     function testRejectsReservedAndDuplicatePermissions() public {
         useConfig("testRejectsReservedAndDuplicatePermissions");
         DeployTreasury.Config memory config = script.readConfig(configPath);
         config.conversion.permissions[0].kind = RoutedConversion.Permission.Reserved;
-        vm.expectRevert("Reserved permission kind");
+        vm.expectRevert("Only V3 intermediate permissions supported");
         script.validate(config);
         config.conversion.permissions[0].kind = RoutedConversion.Permission.Intermediate;
         config.conversion.permissions[1] = config.conversion.permissions[0];

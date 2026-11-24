@@ -29,6 +29,8 @@ Index from the proxy deployment block. The constructor initializes the proxy ato
 
 The ABI is included at `abis/FoundationGrantTreasury.json`, so installation, code generation, compilation, and queries work independently of the parent repository. When upgrading contract behavior, update this ABI, mappings, and schema together and reindex if replay semantics change. Compare the ABI with a fresh contract artifact when changing the contracts. The current project handles upgrade events, while new implementation events or accounting changes require corresponding mapping changes.
 
+The current contract executes backend 3 (Uniswap V3). Backend IDs 1, 2, and 4 and inactive integration fields remain available for decoding historical records. New configurations require only the V3 router/quoter/factory, with inactive endpoints zero.
+
 ## Entities used by the UI
 
 | Entity | UI use |

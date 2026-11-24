@@ -8,7 +8,6 @@ import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {IV3Quoter} from "../src/interfaces/IUniswapV3.sol";
-import {IUniversalRouter, IV4StateView} from "../src/interfaces/IRouting.sol";
 
 interface IDeploymentSafe {
     function getOwners() external view returns (address[] memory);
@@ -113,11 +112,11 @@ contract DeployTreasury is Script {
             minLiquidity: readUint128(json, ".safeguards.minLiquidity")
         });
         config.conversion.integration = RoutedConversion.Integration({
-            oneInchRouter: vm.parseJsonAddress(json, ".integration.oneInchRouter"),
+            oneInchRouter: reservedAddress(json, ".integration.oneInchRouter"),
             universalRouter: vm.parseJsonAddress(json, ".integration.universalRouter"),
-            v2Factory: vm.parseJsonAddress(json, ".integration.v2Factory"),
-            v4StateView: vm.parseJsonAddress(json, ".integration.v4StateView"),
-            v4Quoter: vm.parseJsonAddress(json, ".integration.v4Quoter"),
+            v2Factory: reservedAddress(json, ".integration.v2Factory"),
+            v4StateView: reservedAddress(json, ".integration.v4StateView"),
+            v4Quoter: reservedAddress(json, ".integration.v4Quoter"),
             v3Quoter: vm.parseJsonAddress(json, ".integration.v3Quoter"),
             v3Factory: vm.parseJsonAddress(json, ".integration.v3Factory")
         });
@@ -137,25 +136,16 @@ contract DeployTreasury is Script {
         require(config.usdc != config.weth, "USDC and WETH must differ");
         AssetConversion.validateSafeguards(config.conversion.safeguards);
         RoutedConversion.Integration memory integration = config.conversion.integration;
-        address[7] memory endpoints = [
-            integration.oneInchRouter,
-            integration.universalRouter,
-            integration.v2Factory,
-            integration.v4StateView,
-            integration.v4Quoter,
-            integration.v3Quoter,
-            integration.v3Factory
-        ];
+        require(
+            integration.oneInchRouter == address(0) && integration.v2Factory == address(0)
+                && integration.v4StateView == address(0) && integration.v4Quoter == address(0),
+            "Inactive protocol endpoints must be zero"
+        );
+        address[3] memory endpoints = [integration.universalRouter, integration.v3Quoter, integration.v3Factory];
         for (uint256 index; index < endpoints.length; ++index) {
             require(endpoints[index].code.length != 0, "Routing endpoint must contain code");
         }
         require(IV3Quoter(integration.v3Quoter).factory() == integration.v3Factory, "V3 factory mismatch");
-        address manager = IUniversalRouter(integration.universalRouter).poolManager();
-        require(
-            manager.code.length != 0 && IV4StateView(integration.v4StateView).poolManager() == manager
-                && IV4StateView(integration.v4Quoter).poolManager() == manager,
-            "V4 PoolManager mismatch"
-        );
         for (uint256 index; index < config.conversion.operators.length; ++index) {
             require(config.conversion.operators[index] != address(0), "Zero conversion operator");
         }
@@ -163,7 +153,10 @@ contract DeployTreasury is Script {
         for (uint256 index; index < config.conversion.permissions.length; ++index) {
             FoundationGrantTreasury.InitialRoutingPermission memory permission = config.conversion.permissions[index];
             require(permission.target.code.length != 0, "Permission target must contain code");
-            require(permission.kind != RoutedConversion.Permission.Reserved, "Reserved permission kind");
+            require(
+                permission.kind == RoutedConversion.Permission.Intermediate,
+                "Only V3 intermediate permissions supported"
+            );
             for (uint256 prior; prior < index; ++prior) {
                 require(
                     permission.kind != config.conversion.permissions[prior].kind
@@ -197,9 +190,7 @@ contract DeployTreasury is Script {
         }
         for (uint256 index; index < config.conversion.permissions.length; ++index) {
             FoundationGrantTreasury.InitialRoutingPermission memory permission = config.conversion.permissions[index];
-            bytes32 expected = permission.kind == RoutedConversion.Permission.Intermediate
-                ? bytes32(uint256(1))
-                : permission.target.codehash;
+            bytes32 expected = bytes32(uint256(1));
             require(
                 treasury.routingPermission(permission.kind, permission.target) == expected, "Wrong routing permission"
             );
@@ -281,6 +272,13 @@ contract DeployTreasury is Script {
         uint256 offset;
         (offset, count) = abi.decode(vm.parseJson(json, key), (uint256, uint256));
         require(offset == 32, "Unexpected broadcast array encoding");
+    }
+
+    function reservedAddress(string memory json, string memory key) private view returns (address) {
+        if (!vm.keyExistsJson(json, key)) return address(0);
+        address value = vm.parseJsonAddress(json, key);
+        require(value == address(0), "Inactive protocol endpoints must be zero");
+        return value;
     }
 
     function readUint(string memory json, string memory key) private pure returns (uint256) {
