@@ -12,3 +12,7 @@ node_modules/
 
 # Dotenv file
 .env
+
+# Local deployment configuration and reports
+/config/deployment.local.json
+/deployments/

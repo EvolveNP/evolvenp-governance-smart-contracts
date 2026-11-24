@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: UNLICENSED
+pragma solidity ^0.8.20;
+
+import {Script} from "forge-std/Script.sol";
+import {VmSafe} from "forge-std/Vm.sol";
+import {console2} from "forge-std/console2.sol";
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
+import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
+import {AssetConversion} from "../src/libraries/AssetConversion.sol";
+import {IV3Quoter} from "../src/interfaces/IUniswapV3.sol";
+import {IUniversalRouter, IV4StateView} from "../src/interfaces/IRouting.sol";
+
+interface IDeploymentSafe {
+    function getOwners() external view returns (address[] memory);
+    function getThreshold() external view returns (uint256);
+}
+
+/// @notice Foundry deploys and links RoutedConversion before executing this script.
+/// @dev Run without --broadcast for simulation. Foundry broadcast receipts support --resume.
+contract DeployTreasury is Script {
+    bytes32 private constant IMPLEMENTATION_SLOT = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
+
+    struct Config {
+        uint256 chainId;
+        address deployer;
+        address foundationSafe;
+        address usdc;
+        address weth;
+        FoundationGrantTreasury.ConversionConfig conversion;
+    }
+
+    function run(string calldata configPath)
+        external
+        returns (address libraryAddress, address implementation, address proxy)
+    {
+        Config memory config = readConfig(configPath);
+        validate(config);
+        libraryAddress = address(RoutedConversion);
+        require(libraryAddress.code.length != 0, "Routing library is not deployed");
+
+        vm.startBroadcast(config.deployer);
+        implementation = address(new FoundationGrantTreasury());
+        bytes memory initialization = abi.encodeCall(
+            FoundationGrantTreasury.initialize, (config.foundationSafe, config.usdc, config.weth, config.conversion)
+        );
+        proxy = address(new ERC1967Proxy(implementation, initialization));
+        vm.stopBroadcast();
+
+        verify(config, implementation, proxy);
+        console2.log("RoutedConversion", libraryAddress);
+        console2.log("FoundationGrantTreasury implementation", implementation);
+        console2.log("Treasury proxy", proxy);
+        console2.logBytes32(libraryAddress.codehash);
+        console2.logBytes32(implementation.codehash);
+        console2.logBytes32(proxy.codehash);
+        console2.log("Conversions start paused. Enable assets and unpause through the Foundation Safe.");
+    }
+
+    /// @notice Verify confirmed chain state and save actual transaction hashes and deployment blocks.
+    /// @dev Run after broadcasting or resuming, without --broadcast, using the deployed addresses.
+    function verifyAndRecord(string calldata configPath, address libraryAddress, address implementation, address proxy)
+        external
+    {
+        Config memory config = readConfig(configPath);
+        validate(config);
+        require(libraryAddress.code.length != 0, "Routing library is not deployed");
+        verify(config, implementation, proxy);
+        require(block.chainid <= type(uint64).max, "Chain ID exceeds broadcast lookup range");
+
+        string memory key = "treasuryDeployment";
+        vm.serializeUint(key, "chainId", block.chainid);
+        vm.serializeAddress(key, "deployer", config.deployer);
+        vm.serializeAddress(key, "foundationSafe", config.foundationSafe);
+        vm.serializeAddress(key, "usdc", config.usdc);
+        vm.serializeAddress(key, "weth", config.weth);
+        vm.serializeBytes32(key, "configHash", keccak256(bytes(vm.readFile(configPath))));
+        vm.serializeBool(key, "conversionPaused", true);
+        recordContract(key, "library", libraryAddress);
+        recordContract(key, "implementation", implementation);
+        recordContract(key, "proxy", proxy);
+        string memory artifact = vm.readFile("out/FoundationGrantTreasury.sol/FoundationGrantTreasury.json");
+        vm.serializeString(key, "compilerMetadata", vm.parseJsonString(artifact, ".rawMetadata"));
+        string memory json = vm.serializeUint(key, "verifiedAtBlock", block.number);
+        vm.createDir("deployments", true);
+        string memory path = string.concat("deployments/treasury-", vm.toString(block.chainid), ".json");
+        vm.writeJson(json, path);
+        console2.log("Verified deployment report", path);
+    }
+
+    function readConfig(string memory path) public view returns (Config memory config) {
+        string memory json = vm.readFile(path);
+        config.chainId = readUint(json, ".chainId");
+        config.deployer = vm.parseJsonAddress(json, ".deployer");
+        config.foundationSafe = vm.parseJsonAddress(json, ".foundationSafe");
+        config.usdc = vm.parseJsonAddress(json, ".usdc");
+        config.weth = vm.parseJsonAddress(json, ".weth");
+        config.conversion.safeguards = AssetConversion.Safeguards({
+            slippage: readUint(json, ".safeguards.slippage"),
+            maxPriceImpact: readUint(json, ".safeguards.maxPriceImpact"),
+            maxDeviation: readUint(json, ".safeguards.maxDeviation"),
+            twapWindow: readUint32(json, ".safeguards.twapWindow"),
+            maxDeadlineDelay: readUint32(json, ".safeguards.maxDeadlineDelay"),
+            retryDelay: readUint32(json, ".safeguards.retryDelay"),
+            executionGasLimit: readUint32(json, ".safeguards.executionGasLimit"),
+            minLiquidity: readUint128(json, ".safeguards.minLiquidity")
+        });
+        config.conversion.integration = RoutedConversion.Integration({
+            oneInchRouter: vm.parseJsonAddress(json, ".integration.oneInchRouter"),
+            universalRouter: vm.parseJsonAddress(json, ".integration.universalRouter"),
+            v2Factory: vm.parseJsonAddress(json, ".integration.v2Factory"),
+            v4StateView: vm.parseJsonAddress(json, ".integration.v4StateView"),
+            v4Quoter: vm.parseJsonAddress(json, ".integration.v4Quoter"),
+            v3Quoter: vm.parseJsonAddress(json, ".integration.v3Quoter"),
+            v3Factory: vm.parseJsonAddress(json, ".integration.v3Factory")
+        });
+        config.conversion.operators = vm.parseJsonAddressArray(json, ".operators");
+        config.conversion.permissions =
+            abi.decode(vm.parseJson(json, ".permissions"), (FoundationGrantTreasury.InitialRoutingPermission[]));
+    }
+
+    function validate(Config memory config) public view {
+        require(config.chainId == block.chainid, "Wrong deployment chain");
+        require(config.deployer != address(0), "Zero deployer");
+        require(config.foundationSafe.code.length != 0, "Foundation Safe must contain code");
+        address[] memory owners = IDeploymentSafe(config.foundationSafe).getOwners();
+        uint256 threshold = IDeploymentSafe(config.foundationSafe).getThreshold();
+        require(threshold != 0 && threshold <= owners.length, "Invalid Safe threshold");
+        require(config.usdc.code.length != 0 && config.weth.code.length != 0, "Tokens must contain code");
+        require(config.usdc != config.weth, "USDC and WETH must differ");
+        AssetConversion.validateSafeguards(config.conversion.safeguards);
+        RoutedConversion.Integration memory integration = config.conversion.integration;
+        address[7] memory endpoints = [
+            integration.oneInchRouter,
+            integration.universalRouter,
+            integration.v2Factory,
+            integration.v4StateView,
+            integration.v4Quoter,
+            integration.v3Quoter,
+            integration.v3Factory
+        ];
+        for (uint256 index; index < endpoints.length; ++index) {
+            require(endpoints[index].code.length != 0, "Routing endpoint must contain code");
+        }
+        require(IV3Quoter(integration.v3Quoter).factory() == integration.v3Factory, "V3 factory mismatch");
+        address manager = IUniversalRouter(integration.universalRouter).poolManager();
+        require(
+            manager.code.length != 0 && IV4StateView(integration.v4StateView).poolManager() == manager
+                && IV4StateView(integration.v4Quoter).poolManager() == manager,
+            "V4 PoolManager mismatch"
+        );
+        for (uint256 index; index < config.conversion.operators.length; ++index) {
+            require(config.conversion.operators[index] != address(0), "Zero conversion operator");
+        }
+        uint256 intermediates;
+        for (uint256 index; index < config.conversion.permissions.length; ++index) {
+            FoundationGrantTreasury.InitialRoutingPermission memory permission = config.conversion.permissions[index];
+            require(permission.target.code.length != 0, "Permission target must contain code");
+            require(permission.kind != RoutedConversion.Permission.Reserved, "Reserved permission kind");
+            for (uint256 prior; prior < index; ++prior) {
+                require(
+                    permission.kind != config.conversion.permissions[prior].kind
+                        || permission.target != config.conversion.permissions[prior].target,
+                    "Duplicate routing permission"
+                );
+            }
+            if (permission.kind == RoutedConversion.Permission.Intermediate) ++intermediates;
+        }
+        require(intermediates <= 4, "At most four intermediate tokens");
+    }
+
+    function verify(Config memory config, address implementation, address proxy) public view {
+        require(implementation.code.length != 0 && proxy.code.length != 0, "Missing deployed contracts");
+        require(
+            address(uint160(uint256(vm.load(proxy, IMPLEMENTATION_SLOT)))) == implementation, "Wrong implementation"
+        );
+        FoundationGrantTreasury treasury = FoundationGrantTreasury(proxy);
+        require(treasury.foundationAddress() == config.foundationSafe, "Wrong Foundation Safe");
+        require(treasury.usdc() == config.usdc && treasury.weth() == config.weth, "Wrong treasury tokens");
+        require(treasury.conversionPaused(), "Conversions must start paused");
+        require(
+            keccak256(abi.encode(treasury.getRoutingIntegration()))
+                == keccak256(abi.encode(config.conversion.integration)),
+            "Wrong routing integration"
+        );
+        (bool ok, bytes memory limits) = proxy.staticcall(abi.encodeWithSelector(treasury.safeguards.selector));
+        require(ok && keccak256(limits) == keccak256(abi.encode(config.conversion.safeguards)), "Wrong safeguards");
+        for (uint256 index; index < config.conversion.operators.length; ++index) {
+            require(treasury.conversionOperators(config.conversion.operators[index]), "Missing conversion operator");
+        }
+        for (uint256 index; index < config.conversion.permissions.length; ++index) {
+            FoundationGrantTreasury.InitialRoutingPermission memory permission = config.conversion.permissions[index];
+            bytes32 expected = permission.kind == RoutedConversion.Permission.Intermediate
+                ? bytes32(uint256(1))
+                : permission.target.codehash;
+            require(
+                treasury.routingPermission(permission.kind, permission.target) == expected, "Wrong routing permission"
+            );
+        }
+        require(
+            treasury.availableUSDC() == 0 && treasury.contributionCount() == 0 && treasury.ticketCount() == 0,
+            "Unexpected initial accounting"
+        );
+        require(
+            !treasury.assetAllowed(config.usdc) && !treasury.assetAllowed(config.weth), "Unexpected asset enablement"
+        );
+        // The implementation's own initializer is locked by its constructor.
+        require(
+            vm.load(implementation, INITIALIZABLE_STORAGE) == bytes32(uint256(type(uint64).max)),
+            "Unlocked implementation"
+        );
+    }
+
+    bytes32 private constant INITIALIZABLE_STORAGE = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
+
+    function recordContract(string memory key, string memory name, address deployed)
+        private
+    {
+        VmSafe.BroadcastTxSummary[] memory broadcasts =
+            vm.getBroadcasts("DeployTreasury", uint64(block.chainid), VmSafe.BroadcastTxType.Create);
+        for (uint256 index; index < broadcasts.length; ++index) {
+            if (broadcasts[index].contractAddress == deployed) {
+                require(broadcasts[index].success, "Deployment receipt was unsuccessful");
+                vm.serializeAddress(key, name, deployed);
+                vm.serializeBytes32(key, string.concat(name, "CodeHash"), deployed.codehash);
+                vm.serializeBytes32(key, string.concat(name, "TransactionHash"), broadcasts[index].txHash);
+                vm.serializeUint(key, string.concat(name, "DeploymentBlock"), broadcasts[index].blockNumber);
+                return;
+            }
+        }
+        revert("Matching confirmed deployment receipt not found");
+    }
+
+    function readUint(string memory json, string memory key) private pure returns (uint256) {
+        return vm.parseUint(vm.parseJsonString(json, key));
+    }
+
+    function readUint32(string memory json, string memory key) private pure returns (uint32) {
+        uint256 value = readUint(json, key);
+        require(value <= type(uint32).max, "Config exceeds uint32");
+        return uint32(value);
+    }
+
+    function readUint128(string memory json, string memory key) private pure returns (uint128) {
+        uint256 value = readUint(json, key);
+        require(value <= type(uint128).max, "Config exceeds uint128");
+        return uint128(value);
+    }
+}
