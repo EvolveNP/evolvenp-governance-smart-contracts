@@ -39,7 +39,7 @@ contract DeployTreasuryTest is Test {
         vm.createDir("deployments", true);
         vm.writeFile(configPath, vm.readFile("config/deployment.example.json"));
         writeString(".chainId", vm.toString(block.chainid));
-        writeAddress(".deployer", address(0xBEEF));
+        writeAddress(".deployer", address(this));
         writeAddress(".foundationSafe", address(new DeploymentSafeMock()));
         address usdc = address(new IntakeToken(6));
         address weth = address(new IntakeWETH());
@@ -62,14 +62,14 @@ contract DeployTreasuryTest is Test {
             configPath,
             ".permissions"
         );
-        vm.deal(address(0xBEEF), 100 ether);
+        vm.deal(address(this), 100 ether);
         initialConfig = vm.readFile(configPath);
     }
 
     function testDeploysLinkedImplementationAndAtomicallyInitializedProxy() public {
         useConfig("testDeploysLinkedImplementationAndAtomicallyInitializedProxy");
         DeployTreasury.Config memory config = script.readConfig(configPath);
-        (address libraryAddress, address implementation, address proxy) = script.run(configPath);
+        (address libraryAddress, address implementation, address proxy) = runDeployment();
         assertEq(libraryAddress, address(RoutedConversion));
         assertGt(libraryAddress.code.length, 0);
         assertGt(implementation.code.length, 0);
@@ -90,13 +90,28 @@ contract DeployTreasuryTest is Test {
             .initialize(config.foundationSafe, config.usdc, config.weth, config.conversion);
     }
 
+    function testSupportsEmptyOperatorAndPermissionLists() public {
+        useConfig("testSupportsEmptyOperatorAndPermissionLists");
+        vm.writeJson("[]", configPath, ".operators");
+        vm.writeJson("[]", configPath, ".permissions");
+        (,, address proxy) = runDeployment();
+        assertFalse(FoundationGrantTreasury(proxy).conversionOperators(address(0x1234)));
+    }
+
+    function testRejectsSenderMismatch() public {
+        useConfig("testRejectsSenderMismatch");
+        writeAddress(".deployer", address(0xBEEF));
+        vm.expectRevert("Pass --sender matching configured deployer");
+        script.run(configPath);
+    }
+
     function testRejectsWrongChainBeforeCreatingTreasury() public {
         useConfig("testRejectsWrongChainBeforeCreatingTreasury");
         writeString(".chainId", vm.toString(block.chainid + 1));
-        uint64 beforeNonce = vm.getNonce(address(0xBEEF));
+        uint64 beforeNonce = vm.getNonce(address(this));
         vm.expectRevert("Wrong deployment chain");
-        script.run(configPath);
-        assertEq(vm.getNonce(address(0xBEEF)), beforeNonce);
+        runDeployment();
+        assertEq(vm.getNonce(address(this)), beforeNonce);
     }
 
     function testRejectsNarrowIntegerOverflow() public {
@@ -114,11 +129,11 @@ contract DeployTreasuryTest is Test {
         useConfig("testRejectsInvalidSafeguardsAndEOAFoundation");
         writeString(".safeguards.slippage", "1000000000000000000");
         vm.expectRevert(AssetConversion.InvalidConfiguration.selector);
-        script.run(configPath);
+        runDeployment();
         writeString(".safeguards.slippage", "10000000000000000");
         writeAddress(".foundationSafe", address(0x1234));
         vm.expectRevert("Foundation Safe must contain code");
-        script.run(configPath);
+        runDeployment();
     }
 
     function testRejectsIncompatibleRoutingEndpoints() public {
@@ -126,11 +141,11 @@ contract DeployTreasuryTest is Test {
         DeployTreasury.Config memory config = script.readConfig(configPath);
         writeAddress(".integration.v3Factory", address(new ConversionFactory()));
         vm.expectRevert("V3 factory mismatch");
-        script.run(configPath);
+        runDeployment();
         writeAddress(".integration.v3Factory", config.conversion.integration.v3Factory);
         writeAddress(".integration.v4StateView", address(new RoutingV4View(address(new RoutingCode()))));
         vm.expectRevert("V4 PoolManager mismatch");
-        script.run(configPath);
+        runDeployment();
     }
 
     function testRejectsReservedAndDuplicatePermissions() public {
@@ -143,6 +158,10 @@ contract DeployTreasuryTest is Test {
         config.conversion.permissions[1] = config.conversion.permissions[0];
         vm.expectRevert("Duplicate routing permission");
         script.validate(config);
+    }
+
+    function runDeployment() private returns (address libraryAddress, address implementation, address proxy) {
+        return script.run(configPath);
     }
 
     function useConfig(string memory name) private {

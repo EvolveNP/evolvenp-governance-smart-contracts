@@ -15,27 +15,65 @@ Contribution intake, ticket payment, and contribution accounting remain at the t
 
 The treasury uses OpenZeppelin UUPS behind OpenZeppelin’s `ERC1967Proxy`. The proxy constructor initializes the Foundation, USDC and WETH addresses, safeguards, routing integrations, conversion operators and routing permissions in the deployment transaction. Conversions start paused. The implementation locks its own initializer.
 
-Install the pinned dependencies with `npm ci --ignore-scripts`. Deploy in this order using the same network and deployer options for each Foundry command.
+The Solidity Foundry script `script/DeployTreasury.s.sol:DeployTreasury` validates configuration, deploys the implementation and initialized proxy, and verifies their initial state. Foundry automatically deploys and links `RoutedConversion` as the first deployment transaction. Run from the repository root with the default Foundry profile.
+
+Install dependencies and prepare configuration.
 
 ```sh
-forge create src/libraries/RoutedConversion.sol:RoutedConversion --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast
-
-forge create src/FoundationGrantTreasury.sol:FoundationGrantTreasury \
-  --libraries "src/libraries/RoutedConversion.sol:RoutedConversion:$ROUTED_CONVERSION" \
-  --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast
-
-INITIALIZE_SIGNATURE='initialize(address,address,address,((uint256,uint256,uint256,uint32,uint32,uint32,uint32,uint128),(address,address,address,address,address,address,address),address[],(uint8,address)[]))'
-CONVERSION_CONFIG="($SAFEGUARDS,$ROUTING_INTEGRATION,$OPERATORS,$ROUTING_PERMISSIONS)"
-INIT_DATA=$(cast calldata "$INITIALIZE_SIGNATURE" "$FOUNDATION_SAFE" "$USDC" "$WETH" "$CONVERSION_CONFIG")
-
-forge create node_modules/@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol:ERC1967Proxy \
-  --rpc-url "$RPC_URL" --account "$DEPLOYER" --broadcast \
-  --constructor-args "$IMPLEMENTATION" "$INIT_DATA"
+npm ci --ignore-scripts
+cp config/deployment.example.json config/deployment.local.json
+forge build --sizes
 ```
 
-Supply `SAFEGUARDS` as `(slippage,maxPriceImpact,maxDeviation,twapWindow,maxDeadlineDelay,retryDelay,executionGasLimit,minLiquidity)`. Supply `ROUTING_INTEGRATION` as `(oneInchRouter,universalRouter,v2Factory,v4StateView,v4Quoter,v3Quoter,v3Factory)`. Use an address array for `OPERATORS` and a `(kind,target)` tuple array for `ROUTING_PERMISSIONS`, for example `[(0,0x…)]` for an intermediate token. Use `[]` for either list when the Foundation needs no initial grants.
+Fill in the config's chain ID, deployer, Foundation Safe, token addresses, and all seven routing endpoints. Replace every zero-address placeholder. Integer settings are decimal strings. Percentage fractions use `1e18 = 100%`; the sample's 1% slippage and 2% impact/deviation values are illustrative settings requiring deployment-specific review. The sample time windows, retry delay, gas budget, and liquidity threshold also require review. Use verified USDC/WETH endpoints for the selected network.
 
-Set `ROUTED_CONVERSION` and `IMPLEMENTATION` to the addresses returned by the first two commands. Record the proxy address, implementation address, linked library address and code hash, compiler settings, and network. Always pass the encoded initializer in the proxy constructor. Verify the proxy's Foundation, token and conversion settings before unpausing. Use the proxy address for treasury calls, token approvals, 1inch swap requests and worker configuration. Balances and treasury state live at the proxy address.
+`operators` is an address array. `permissions` is an array of `{ "kind": 0, "target": "0x..." }` for approved intermediate tokens, or kind `2` for V4 hooks. Empty arrays are valid. Up to four distinct intermediate tokens are supported. This configuration controls initial contract settings. The 1inch-first/V3-fallback preference belongs to the separate routing planner.
+
+Set `RPC_URL`, `DEPLOYER_ADDRESS`, and `DEPLOYER_ACCOUNT` in your shell. `DEPLOYER_ADDRESS` must match the config and the selected Foundry keystore account. The Foundation address must expose a valid Safe owner set and threshold. Before creating the treasury, the script checks the chain, deployed token/endpoint code, safeguard ranges, V3 factory compatibility, matching V4 PoolManager addresses, operators, and routing permissions. Endpoint identity and supported router ABI versions require deployment review.
+
+Simulate the full deployment on the RPC-backed EVM fork.
+
+```sh
+forge script script/DeployTreasury.s.sol:DeployTreasury \
+  --sig 'run(string)' config/deployment.local.json \
+  --rpc-url "$RPC_URL" --sender "$DEPLOYER_ADDRESS"
+```
+
+Broadcast using the matching keystore account.
+
+```sh
+forge script script/DeployTreasury.s.sol:DeployTreasury \
+  --sig 'run(string)' config/deployment.local.json \
+  --rpc-url "$RPC_URL" --sender "$DEPLOYER_ADDRESS" \
+  --account "$DEPLOYER_ACCOUNT" --broadcast --slow
+```
+
+Foundry prompts for the keystore password. An optional `--password-file` supplies it from a local protected file. The deployer needs ETH for all three contract creations. Foundry reports estimated gas before submission. Preserve the config, source revision, compiler settings, and Foundry-generated `broadcast/` and `cache/` deployment records until completion. The script returns and logs the library, implementation, and proxy addresses and their runtime code hashes. Only the proxy is used for contributions, approvals, routing requests, and grant payments.
+
+If broadcasting fails or times out, resume the same deployment using its saved transaction sequence.
+
+```sh
+forge script script/DeployTreasury.s.sol:DeployTreasury \
+  --sig 'run(string)' config/deployment.local.json \
+  --rpc-url "$RPC_URL" --sender "$DEPLOYER_ADDRESS" \
+  --account "$DEPLOYER_ACCOUNT" --broadcast --resume --slow
+```
+
+Foundry's `--resume` submits saved transactions without running the script again and requires the recorded nonces to remain valid. Retain the original config/build and resolve competing deployer transactions before resuming. A fresh deployment invocation constructs a new sequence; recovery uses `--resume`. After completion or recovery, verify the actual chain state and save a deployment report. Set `ROUTED_CONVERSION`, `IMPLEMENTATION`, and `TREASURY_PROXY` to the addresses in the confirmed broadcast output.
+
+```sh
+forge script script/DeployTreasury.s.sol:DeployTreasury \
+  --sig 'verifyAndRecord(string,address,address,address)' \
+  config/deployment.local.json "$ROUTED_CONVERSION" "$IMPLEMENTATION" "$TREASURY_PROXY" \
+  --libraries "src/libraries/RoutedConversion.sol:RoutedConversion:$ROUTED_CONVERSION" \
+  --rpc-url "$RPC_URL"
+```
+
+This read-only chain verification writes `deployments/treasury-<chainId>.json` locally. It reads confirmed receipts from `broadcast/DeployTreasury.s.sol/<chainId>/run-latest.json` and records each address, transaction hash, creation block, runtime code hash, configuration hash, compiler metadata, and verification block. Library CREATE2 transactions are matched through Foundry metadata to their receipts by hash. A prelinked/reused library without a creation transaction in this sequence is recorded with `libraryDeploymentRecorded = false`; its original transaction and block remain absent from this report. Generate the report before starting another deployment under the same script/chain, which changes `run-latest.json`. The report's `proxyDeploymentBlock` is the subgraph start block. Archive the report and config together. Local config and reports are gitignored.
+
+Conversions start paused and all contribution assets start disabled. After verification, the Foundation Safe enables reviewed assets with `setAssetAllowed`, including USDC and WETH when those intake paths are needed, and resumes conversions with `setConversionPaused(false)`. The report verifies the initial empty accounting state, so generate it before enabling assets, accepting contributions, or changing configuration. The deployment script performs contract creation and initialization; the planner worker and subgraph use their own startup/deployment workflows.
+
+Run the focused Solidity deployment tests with `forge test --offline --match-contract DeployTreasuryTest -vv`.
 
 To upgrade, deploy a compatible UUPS implementation linked to the intended routing library. Compare the new storage layout against the deployed version, including nested structs such as `RoutedConversion.Policy`, and keep the Foundation authorization in the new implementation. Then have the Foundation Safe call `upgradeToAndCall(newImplementation, data)` on the proxy with zero ETH. Use `0x` for `data` when no migration is required. A new implementation can change treasury behavior, so the Safe must review its code and linked library before approving the upgrade. Existing standalone deployments require a separate migration.
 

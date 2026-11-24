@@ -2,7 +2,6 @@
 pragma solidity ^0.8.20;
 
 import {Script} from "forge-std/Script.sol";
-import {VmSafe} from "forge-std/Vm.sol";
 import {console2} from "forge-std/console2.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
@@ -21,6 +20,9 @@ interface IDeploymentSafe {
 contract DeployTreasury is Script {
     bytes32 private constant IMPLEMENTATION_SLOT = 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
 
+    // OpenZeppelin Initializable ERC-7201 slot for the pinned upgradeable-contract dependency.
+    bytes32 private constant INITIALIZABLE_STORAGE = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
+
     struct Config {
         uint256 chainId;
         address deployer;
@@ -35,6 +37,7 @@ contract DeployTreasury is Script {
         returns (address libraryAddress, address implementation, address proxy)
     {
         Config memory config = readConfig(configPath);
+        require(msg.sender == config.deployer, "Pass --sender matching configured deployer");
         validate(config);
         libraryAddress = address(RoutedConversion);
         require(libraryAddress.code.length != 0, "Routing library is not deployed");
@@ -64,9 +67,13 @@ contract DeployTreasury is Script {
     {
         Config memory config = readConfig(configPath);
         validate(config);
+        require(libraryAddress == address(RoutedConversion), "Pass --libraries matching the deployed routing library");
         require(libraryAddress.code.length != 0, "Routing library is not deployed");
         verify(config, implementation, proxy);
-        require(block.chainid <= type(uint64).max, "Chain ID exceeds broadcast lookup range");
+        string memory receipts = vm.readFile(
+            string.concat("broadcast/DeployTreasury.s.sol/", vm.toString(block.chainid), "/run-latest.json")
+        );
+        require(vm.parseJsonUint(receipts, ".chain") == block.chainid, "Broadcast chain mismatch");
 
         string memory key = "treasuryDeployment";
         vm.serializeUint(key, "chainId", block.chainid);
@@ -76,9 +83,9 @@ contract DeployTreasury is Script {
         vm.serializeAddress(key, "weth", config.weth);
         vm.serializeBytes32(key, "configHash", keccak256(bytes(vm.readFile(configPath))));
         vm.serializeBool(key, "conversionPaused", true);
-        recordContract(key, "library", libraryAddress);
-        recordContract(key, "implementation", implementation);
-        recordContract(key, "proxy", proxy);
+        recordContract(key, "library", libraryAddress, receipts, config.deployer);
+        recordContract(key, "implementation", implementation, receipts, config.deployer);
+        recordContract(key, "proxy", proxy, receipts, config.deployer);
         string memory artifact = vm.readFile("out/FoundationGrantTreasury.sol/FoundationGrantTreasury.json");
         vm.serializeString(key, "compilerMetadata", vm.parseJsonString(artifact, ".rawMetadata"));
         string memory json = vm.serializeUint(key, "verifiedAtBlock", block.number);
@@ -211,24 +218,69 @@ contract DeployTreasury is Script {
         );
     }
 
-    bytes32 private constant INITIALIZABLE_STORAGE = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
+    function recordContract(
+        string memory key,
+        string memory name,
+        address deployed,
+        string memory broadcasts,
+        address deployer
+    ) private {
+        vm.serializeAddress(key, name, deployed);
+        vm.serializeBytes32(key, string.concat(name, "CodeHash"), deployed.codehash);
+        uint256 count = arrayLength(broadcasts, ".transactions");
+        for (uint256 index; index < count; ++index) {
+            string memory item = string.concat(".transactions[", vm.toString(index), "]");
+            string memory transactionType = vm.parseJsonString(broadcasts, string.concat(item, ".transactionType"));
+            if (
+                keccak256(bytes(transactionType)) != keccak256("CREATE")
+                    && keccak256(bytes(transactionType)) != keccak256("CREATE2")
+            ) continue;
+            if (vm.parseJsonAddress(broadcasts, string.concat(item, ".contractAddress")) == deployed) {
+                bytes32 transactionHash = vm.parseJsonBytes32(broadcasts, string.concat(item, ".hash"));
+                recordReceipt(key, name, transactionHash, broadcasts, deployer);
+                vm.serializeBool(key, string.concat(name, "DeploymentRecorded"), true);
+                return;
+            }
+        }
+        require(keccak256(bytes(name)) == keccak256("library"), "Deployment transaction not found");
+        // A prelinked/reused library may have been deployed before this broadcast sequence.
+        vm.serializeBool(key, "libraryDeploymentRecorded", false);
+    }
 
-    function recordContract(string memory key, string memory name, address deployed)
-        private
-    {
-        VmSafe.BroadcastTxSummary[] memory broadcasts =
-            vm.getBroadcasts("DeployTreasury", uint64(block.chainid), VmSafe.BroadcastTxType.Create);
-        for (uint256 index; index < broadcasts.length; ++index) {
-            if (broadcasts[index].contractAddress == deployed) {
-                require(broadcasts[index].success, "Deployment receipt was unsuccessful");
-                vm.serializeAddress(key, name, deployed);
-                vm.serializeBytes32(key, string.concat(name, "CodeHash"), deployed.codehash);
-                vm.serializeBytes32(key, string.concat(name, "TransactionHash"), broadcasts[index].txHash);
-                vm.serializeUint(key, string.concat(name, "DeploymentBlock"), broadcasts[index].blockNumber);
+    function recordReceipt(
+        string memory key,
+        string memory name,
+        bytes32 transactionHash,
+        string memory broadcasts,
+        address deployer
+    ) private {
+        uint256 count = arrayLength(broadcasts, ".receipts");
+        for (uint256 index; index < count; ++index) {
+            string memory item = string.concat(".receipts[", vm.toString(index), "]");
+            if (vm.parseJsonBytes32(broadcasts, string.concat(item, ".transactionHash")) == transactionHash) {
+                require(
+                    vm.parseJsonAddress(broadcasts, string.concat(item, ".from")) == deployer, "Wrong receipt sender"
+                );
+                require(
+                    readUint(broadcasts, string.concat(item, ".status")) == 1, "Deployment receipt was unsuccessful"
+                );
+                vm.serializeBytes32(key, string.concat(name, "TransactionHash"), transactionHash);
+                vm.serializeUint(
+                    key,
+                    string.concat(name, "DeploymentBlock"),
+                    readUint(broadcasts, string.concat(item, ".blockNumber"))
+                );
                 return;
             }
         }
         revert("Matching confirmed deployment receipt not found");
+    }
+
+    function arrayLength(string memory json, string memory key) private pure returns (uint256 count) {
+        // parseJson ABI-encodes a dynamic array as its offset, length, and elements.
+        uint256 offset;
+        (offset, count) = abi.decode(vm.parseJson(json, key), (uint256, uint256));
+        require(offset == 32, "Unexpected broadcast array encoding");
     }
 
     function readUint(string memory json, string memory key) private pure returns (uint256) {
