@@ -1,0 +1,62 @@
+specVersion: 1.3.0
+description: Foundation Grant Treasury accounting, grants, routing, and governance events
+schema:
+  file: ./schema.graphql
+dataSources:
+  - kind: ethereum/contract
+    name: Treasury
+    network: {{network}}
+    source:
+      address: "{{Treasury.address}}"
+      abi: FoundationGrantTreasury
+      startBlock: {{Treasury.startBlock}}
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.9
+      language: wasm/assemblyscript
+      entities:
+        - Treasury
+        - Asset
+        - Operator
+        - RoutingPermission
+        - Contribution
+        - ConversionAttempt
+        - Ticket
+        - Operation
+      abis:
+        - name: FoundationGrantTreasury
+          file: ./abis/FoundationGrantTreasury.json
+      eventHandlers:
+        - event: AssetAllowlistUpdated(indexed address,bool)
+          handler: handleAssetAllowlistUpdated
+        - event: ContributionConverted(indexed uint256,indexed address,uint256,uint256,uint256)
+          handler: handleContributionConverted
+        - event: ContributionReceived(indexed uint256,indexed address,indexed address,uint256)
+          handler: handleContributionReceived
+        - event: ConversionFailed(indexed uint256,uint256)
+          handler: handleConversionFailed
+        - event: ConversionOperatorUpdated(indexed address,bool)
+          handler: handleConversionOperatorUpdated
+        - event: ConversionPauseUpdated(bool)
+          handler: handleConversionPauseUpdated
+        - event: GrantPaid(indexed uint256,indexed address,uint256)
+          handler: handleGrantPaid
+        - event: Initialized(uint64)
+          handler: handleInitialized
+        - event: RouteAttemptFailed(indexed uint256,indexed uint8)
+          handler: handleRouteAttemptFailed
+        - event: RouteSettled(indexed uint256,indexed uint8,bool)
+          handler: handleRouteSettled
+        - event: RoutingIntegrationUpdated((address,address,address,address,address,address,address))
+          handler: handleRoutingIntegrationUpdated
+        - event: RoutingPermissionUpdated(indexed uint8,indexed address,bool)
+          handler: handleRoutingPermissionUpdated
+        - event: SafeguardsUpdated((uint256,uint256,uint256,uint32,uint32,uint32,uint32,uint128))
+          handler: handleSafeguardsUpdated
+        - event: TicketCancelled(indexed uint256)
+          handler: handleTicketCancelled
+        - event: TicketCreated(indexed uint256,indexed address,uint256,bytes32)
+          handler: handleTicketCreated
+        - event: Upgraded(indexed address)
+          handler: handleUpgraded
+      file: ./src/mapping.ts

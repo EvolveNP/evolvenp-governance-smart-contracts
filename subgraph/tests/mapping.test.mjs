@@ -189,11 +189,11 @@ test('missing creation history fails instead of fabricating a record', () => {
 });
 
 test('deployment configuration requires a nonzero proxy and explicit start block', () => {
-  const template = read('subgraph.yaml');
+  const template = read('subgraph.template.yaml');
   assert.throws(() => configureManifest(template, {}));
-  assert.throws(() => configureManifest(template, { address: hex(0).toHexString(), startBlock: '1' }));
-  assert.throws(() => configureManifest(template, { address: proxy.toHexString(), startBlock: '-1' }));
-  const configured = configureManifest(template, { address: proxy.toHexString(), startBlock: '123' });
+  assert.throws(() => configureManifest(template, { network: 'sepolia', Treasury: { address: hex(0).toHexString(), startBlock: 1 } }));
+  assert.throws(() => configureManifest(template, { network: 'sepolia', Treasury: { address: proxy.toHexString(), startBlock: -1 } }));
+  const configured = configureManifest(template, { network: 'sepolia', Treasury: { address: proxy.toHexString(), startBlock: 123 } });
   assert(configured.includes(`address: "${proxy.toHexString()}"`));
   assert(configured.includes('startBlock: 123'));
 });

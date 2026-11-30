@@ -2,28 +2,73 @@
 
 This project indexes the treasury proxy and exposes the onchain UI data through GraphQL. All 16 events in the current treasury ABI have a handler and one immutable `Operation` containing its event type, transaction hash, metadata, and complete event payload. Mutable entities reconstruct accounting, contribution state, conversion attempts, grant tickets, and governance settings.
 
-## Setup and configuration
+## Setup and network configuration
 
-Use Node.js 22.18 or newer. Run these commands inside `subgraph`.
+Use Node.js 22.18 or newer. Run these commands inside `subgraph`:
 
 ```sh
 npm ci --ignore-scripts
 npm run check
-npm run codegen
 npm test
-npm run build
-npm run configure -- --address=YOUR_TREASURY_PROXY --start-block=PROXY_DEPLOYMENT_BLOCK --network=mainnet
-npx graph build subgraph.deployment.yaml
 ```
 
-Replace both uppercase placeholders. `--address` must be the nonzero ERC-1967 treasury proxy and `--start-block` must include its creation and initialization transaction. The checked-in `subgraph.yaml` has an all-zero address for portable code generation and build validation. `configure` creates the ignored `subgraph.deployment.yaml` for deployment. Use the configured manifest with the deployment command supplied by your Graph Studio or Graph Node environment, together with your own deployment name and credentials. This project has no live deployment or endpoint configured.
+Deployment follows the template-based process in `evolvenp-smart-contracts`:
 
-For a running local Graph Node and IPFS service, registration and deployment use the following commands. Configure the manifest with the Graph Node's actual network name first.
+- `subgraph.template.yaml` is the shared manifest and event-handler source.
+- `networks/sepolia.json` and `networks/mainnet.json` hold independent deployment settings.
+- `subgraph.yaml` is generated and ignored by Git. Edit the template and network configs instead.
+
+Fill in the selected network config using this shape:
+
+```json
+{
+  "network": "sepolia",
+  "subgraphName": "your-foundation-treasury-sepolia",
+  "Treasury": {
+    "address": "0xYOUR_TREASURY_PROXY",
+    "startBlock": 123456
+  }
+}
+```
+
+`Treasury.address` must be the nonzero ERC-1967 treasury proxy, not its implementation. `Treasury.startBlock` must be the actual proxy creation block, including atomic initialization. `subgraphName` is the existing Graph Studio subgraph slug for that network. The checked-in address, block and slug are `null` because no confirmed mainnet or Sepolia deployment values are available in this repository. Replace them with your own confirmed values. The renderer rejects missing/zero addresses, missing/negative/non-integer blocks, mismatched networks and unresolved template fields before replacing the manifest. A start block of zero is accepted only when explicitly supplied.
+
+### Prepare, generate and build
+
+```sh
+npm run prepare:sepolia
+npm run codegen:sepolia
+npm run build:sepolia
+
+npm run prepare:mainnet
+npm run codegen:mainnet
+npm run build:mainnet
+```
+
+`codegen:<network>` prepares the manifest first. `build:<network>` prepares it, generates bindings, checks event coverage and compiles the mappings. Default `npm run codegen`, `npm run build` and `npm run deploy` select Sepolia. Preparation uses network-suffixed commands to avoid npm's automatic `prepare` installation hook. `npm run configure -- --network=mainnet` is an equivalent explicit preparation command. The previous `--address`/`--start-block` configuration flags and `subgraph.deployment.yaml` workflow are replaced by network files.
+
+### Deploy to Graph Studio
+
+Create a subgraph in Graph Studio for each network and set each config's `subgraphName` to its deployment slug. Export `DEPLOY_KEY` through your shell or secret manager, then run:
+
+```sh
+npm run deploy:sepolia
+# Or:
+npm run deploy:mainnet
+```
+
+Each command rebuilds for its selected network before invoking the local Graph CLI. The deployment wrapper requires a valid deployment slug and nonempty `DEPLOY_KEY`, and rejects a manifest/build for a different network. No key is stored in network files or package scripts. Follow the Graph CLI prompt for the version label. These commands publish only when you explicitly run them; this repository has no configured live endpoint.
+
+### Local Graph Node
+
+After preparing and building the desired network, use your local Graph Node/IPFS endpoints. Its Ethereum network configuration must match the selected Graph network name:
 
 ```sh
 npx graph create foundation/treasury --node http://localhost:8020
-npx graph deploy foundation/treasury subgraph.deployment.yaml --node http://localhost:8020 --ipfs http://localhost:5001 --version-label v1
+npx graph deploy foundation/treasury subgraph.yaml --node http://localhost:8020 --ipfs http://localhost:5001 --version-label v1
 ```
+
+To add another network, add `networks/<network>.json` with the same structure and matching `prepare`, `codegen`, `build` and `deploy` scripts. Preparation resolves paths relative to the subgraph project and writes the manifest atomically. Run network builds sequentially: they share the generated manifest, bindings and build directory.
 
 Index from the proxy deployment block. The constructor initializes the proxy atomically. The first handler reads only its fixed `foundationAddress()`, `usdc()`, and `weth()` getters at that historical block. All subsequent accounting is derived from event arguments in log order. Use an RPC/indexer capable of historical contract calls at that block. Starting partway through history cannot reconstruct the ledger and may fail explicitly on missing contribution or ticket creation records.
 
@@ -89,6 +134,6 @@ Read actual ERC-20 balances and allowances, ETH balances, token metadata, hook r
 
 ## Validation
 
-`npm run check` verifies all ABI event signatures against the manifest and handler/operation-type coverage. `npm test` executes the actual mapping source with an in-memory Graph host adapter, covering partial conversion, repeated same-transaction attempts, aggregate accounting, ticket payment/cancellation, governance updates, large integers, proxy-scoped IDs, complete operation payloads and transaction hashes, and deployment validation. `npm run codegen` checks schema and ABI binding generation, and `npm run build` compiles the real AssemblyScript mappings to WebAssembly. The host-adapter tests complement compilation; a deployed Graph Node sync is a separate integration check.
+`npm run check` verifies all ABI event signatures against the shared manifest template and handler/operation-type coverage. `npm test` executes the actual mapping source with an in-memory Graph host adapter, covering partial conversion, repeated same-transaction attempts, aggregate accounting, ticket payment/cancellation, governance updates, large integers, proxy-scoped IDs, complete operation payloads and transaction hashes, and deployment validation. `npm run codegen` checks schema and ABI binding generation, and `npm run build` compiles the real AssemblyScript mappings to WebAssembly. Configuration tests also verify network switching, invalid settings, atomic generation and deployment argument validation without publishing. The host-adapter tests complement compilation; a deployed Graph Node sync is a separate integration check.
 
 The validated toolchain pins Graph CLI 0.98.1 and graph-ts 0.38.2. Its upstream dependencies currently produce 26 npm audit advisories, including one critical archive-extraction advisory in `decompress`. These dependencies are local generation/build/deployment tooling. Dependency audit findings remain open.

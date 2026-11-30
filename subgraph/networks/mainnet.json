@@ -1,0 +1,8 @@
+{
+  "network": "mainnet",
+  "subgraphName": null,
+  "Treasury": {
+    "address": null,
+    "startBlock": null
+  }
+}
