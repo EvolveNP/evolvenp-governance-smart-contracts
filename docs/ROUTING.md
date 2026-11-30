@@ -88,7 +88,7 @@ The initializer installs the conversion safeguards, router/quoter/factory, opera
 
 - `setRoutingIntegration` requires paused conversions. Populate `oneInchRouter`, `universalRouter`, `v3Quoter`, and `v3Factory`; set the three inactive protocol endpoints to zero. Each active endpoint must contain code. QuoterV2 must report the configured V3 factory. Runtime hashes are pinned and rechecked during execution/reference discovery.
 - `setRoutingPermission(0, token, allowed)` manages up to four intermediate tokens while paused. Permission ID 1 is reserved. ID 2 supports revocation of historical hook permissions only.
-- `setConversionOperator` manages authorized retry submitters and intake quote signers. The Foundation retains operator authority.
+- `setConversionOperator` manages authorized retry submitters. The Foundation retains operator authority.
 - `setSafeguards` configures slippage, fee-inclusive impact shortfall, reference deviation, TWAP duration, deadline bound, retry delay, execution gas and minimum liquidity.
 - `setAssetAllowed` manages intake and conversion eligibility. Enable WETH for ETH intake. `setConversionPaused` stops conversions while eligible contributions and settled-USDC grant payments remain available.
 
@@ -98,7 +98,7 @@ Reference discovery considers direct asset/USDC V3 pools at fee tiers 100, 500, 
 
 ## Planner-backed conversion at intake
 
-For 1inch-first execution with optional Uniswap V3 fallback, call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. The service prefers a valid 1inch quote and attaches a V3 fallback when its quote meets the shared minimum. If aggregation is unavailable or returns incompatible calldata, the service selects V3 directly. V3 alternatives are ranked by estimated output after gas. It signs the selected plan with a currently authorized conversion operator and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
+For 1inch-first execution with optional Uniswap V3 fallback, call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. The service prefers a valid 1inch quote and attaches a V3 fallback when its quote meets the shared minimum. If aggregation is unavailable or returns incompatible calldata, the service selects V3 directly. V3 alternatives are ranked by estimated output after gas. It signs the selected plan with the contributing account and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
 
 Submit the result from the donor account using `contribute(asset, amount, quote)` or `contributeETH(quote)` with the quoted ETH value and gas limit. The EIP-712 signature binds the quote to the chain, proxy, signer, donor, asset, amount, and complete route plan. The quote includes a unique salt and a deadline. The treasury enforces the same TWAP floor, route checks, and settlement checks as operator retries. Stale, invalid, and reused quotes leave accepted funds pending. If the primary swap fails, the signed plan can specify an alternative V3 path. If both fail, the normal retry delay applies. Both methods return the contribution ID and whether the quoted portion settled. USDC contributions are credited directly.
 
@@ -138,7 +138,7 @@ Both candidates are validated before execution. A failed 1inch self-call rolls b
 
 ## Quote planner and polling worker
 
-Install the pinned dependencies with `npm ci --ignore-scripts`. Copy `config/routing.example.json` into a deployment-specific config and fill in the proxy and operator addresses. Configure `MAINNET_RPC_URL`; the planner currently requires Ethereum mainnet. Set `ONE_INCH_API_KEY` for Classic Swap quotes and configure `oneInchProtocols` in the worker config. A broadcasting worker additionally uses `CONVERSION_PRIVATE_KEY` in its server environment. Intake quote signing uses an authorized service-side signer supplied to `planIntake`.
+Install the pinned dependencies with `npm ci --ignore-scripts`. Copy `config/routing.example.json` into a deployment-specific config and fill in the proxy and operator addresses. Configure `MAINNET_RPC_URL`; the planner currently requires Ethereum mainnet. Set `ONE_INCH_API_KEY` for Classic Swap quotes and configure `oneInchProtocols` in the worker config. A broadcasting worker additionally uses `CONVERSION_PRIVATE_KEY` in its server environment. Intake quote signing uses the contributor signer supplied to `planIntake`.
 
 ```sh
 npm run routing:plan -- --config=config/routing.local.json --contribution=1

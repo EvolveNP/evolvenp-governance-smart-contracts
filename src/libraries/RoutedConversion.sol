@@ -272,7 +272,8 @@ library RoutedConversion {
         if (swap.minimum < _minimum) swap.minimum = _minimum;
         swap.commands = hex"00";
         swap.inputs = new bytes[](1);
-        swap.inputs[0] = abi.encode(address(this), _request.amountIn, swap.minimum, packedPath, false);
+        // Universal Router 2.1.2 requires a per-hop price array. The treasury enforces swap.minimum.
+        swap.inputs[0] = abi.encode(address(this), _request.amountIn, swap.minimum, packedPath, false, new uint256[](0));
     }
 
     /// @dev Enforces bounded, acyclic V3 token paths and approved intermediate tokens.

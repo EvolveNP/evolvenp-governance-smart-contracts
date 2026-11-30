@@ -193,7 +193,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// @notice Accepts an ERC-20 contribution and attempts a signed route after recording it.
     /// @param _asset Allowlisted contribution token.
     /// @param _amount Exact contribution amount in base units.
-    /// @param _quote Operator-authorized route for this donor and amount, or a zero signer to skip conversion.
+    /// @param _quote Contributor-signed route for this donor and amount, or a zero signer to skip conversion.
     /// @return contributionId Newly recorded contribution ID.
     /// @return converted Whether the quoted portion converted.
     function contribute(address _asset, uint256 _amount, IntakeQuote calldata _quote)
@@ -220,7 +220,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @notice Wraps and records native ETH, then attempts a signed WETH conversion route.
-    /// @param _quote Operator-authorized route for this donor and ETH amount, or a zero signer to skip conversion.
+    /// @param _quote Contributor-signed route for this donor and ETH amount, or a zero signer to skip conversion.
     /// @return contributionId Newly recorded contribution ID.
     /// @return converted Whether the quoted portion converted.
     function contributeETH(IntakeQuote calldata _quote)
@@ -298,16 +298,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         }
     }
 
-    /// @notice Verifies an operator quote and attempts its routes inside the intake rollback boundary.
+    /// @notice Verifies a contributor-signed quote and attempts its routes inside the intake rollback boundary.
     /// @param _contributionId Contribution already recorded by this transaction.
     /// @param _quote Single-use, donor-bound authorization with a zero contribution ID in its plan.
     /// @return Whether the quoted input portion settled.
     function executeIntakeQuote(uint256 _contributionId, IntakeQuote calldata _quote) external returns (bool) {
         if (msg.sender != address(this)) revert OnlySelf();
-        if (_quote.signer != foundationAddress && !conversionOperators[_quote.signer]) return false;
         if (_quote.plan.contributionId != 0) return false;
 
         Contribution storage contribution = contributions[_contributionId];
+        if (_quote.signer != contribution.contributor) return false;
         bytes32 domain = keccak256(
             abi.encode(
                 INTAKE_DOMAIN_TYPEHASH,

@@ -124,9 +124,16 @@ contract RoutingUniversal {
         uint256 amount;
         uint256 minimum;
         require(_commands[0] == 0x00, "unsupported command");
-        (address receiver, uint256 exactInput, uint256 minOut, bytes memory path, bool payerIsUser) =
-            abi.decode(_inputs[0], (address, uint256, uint256, bytes, bool));
+        (
+            address receiver,
+            uint256 exactInput,
+            uint256 minOut,
+            bytes memory path,
+            bool payerIsUser,
+            uint256[] memory minHopPriceX36
+        ) = abi.decode(_inputs[0], (address, uint256, uint256, bytes, bool, uint256[]));
         require(receiver == msg.sender && !payerIsUser, "V3 recipients");
+        require(minHopPriceX36.length == 0, "Unexpected per-hop price floors");
         uint24 fee;
         assembly { fee := shr(232, mload(add(path, 52))) }
         if (fee == brokenFee) {
@@ -239,6 +246,7 @@ contract RoutedConversionTest is Test {
         vm.prank(donor);
         (uint256 id, bool converted) = treasury.contribute(address(token), 1000, quote);
         assertTrue(converted);
+        assertFalse(treasury.conversionOperators(donor));
         assertEq(id, 2);
         assertEq(treasury.availableUSDC(), 990);
         assertEq(universal.calls(), 1);
@@ -278,7 +286,7 @@ contract RoutedConversionTest is Test {
         assertEq(treasury.pendingBalances(address(weth)), 0);
     }
 
-    function test_SignedIntakeRejectsUnauthorizedAndNonzeroContributionId() public {
+    function test_SignedIntakeRejectsWrongSignerAndNonzeroContributionId() public {
         FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
         quote.plan.contributionId = 1;
         vm.prank(donor);
@@ -286,8 +294,9 @@ contract RoutedConversionTest is Test {
         assertFalse(converted);
 
         quote.plan.contributionId = 0;
-        vm.prank(safe);
-        treasury.setConversionOperator(quote.signer, false);
+        (, uint256 operatorKey) = makeAddrAndKey("operator");
+        quote.signer = operator;
+        quote.signature = _signatureFor(quote, donor, address(token), 1000, operatorKey);
         vm.prank(donor);
         (, converted) = treasury.contribute(address(token), 1000, quote);
         assertFalse(converted);
@@ -320,10 +329,8 @@ contract RoutedConversionTest is Test {
         private
         returns (FoundationGrantTreasury.IntakeQuote memory quote)
     {
-        (address signer, uint256 key) = makeAddrAndKey("intake signer");
-        vm.prank(safe);
-        treasury.setConversionOperator(signer, true);
-        quote.signer = signer;
+        (, uint256 key) = makeAddrAndKey(_donor == donor ? "donor" : "operator");
+        quote.signer = _donor;
         quote.salt = keccak256("unique quote");
         quote.plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
         quote.plan.contributionId = 0;
@@ -369,7 +376,7 @@ contract RoutedConversionTest is Test {
     function test_SignedDisabledBackendLeavesAcceptedContributionPending() public {
         RoutedConversion.Backend[2] memory disabled =
             [RoutedConversion.Backend.UniswapV2, RoutedConversion.Backend.UniswapV4];
-        (, uint256 key) = makeAddrAndKey("intake signer");
+        (, uint256 key) = makeAddrAndKey("donor");
         for (uint256 index; index < disabled.length; ++index) {
             FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
             quote.plan.primary.backend = disabled[index];
@@ -1125,7 +1132,7 @@ contract RoutedConversionTest is Test {
     }
 
     function test_OneInchIntakeQuoteSettlesAndFallbackCannotAggregate() public {
-        (, uint256 key) = makeAddrAndKey("intake signer");
+        (, uint256 key) = makeAddrAndKey("donor");
         FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
         quote.plan.primary = _route(RoutedConversion.Backend.OneInch);
         quote.signature = _signatureFor(quote, donor, address(token), 1000, key);

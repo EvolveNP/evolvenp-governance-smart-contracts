@@ -114,12 +114,7 @@ export async function planIntake(
     !(await treasury.assetAllowed(asset))
   )
     return null;
-  if (
-    getAddress(signerAddress) !==
-      getAddress(await treasury.foundationAddress()) &&
-    !(await treasury.conversionOperators(signerAddress))
-  )
-    return null;
+  if (getAddress(signerAddress) !== contributor) return null;
 
   const domain = {
     name: "FoundationGrantTreasury",

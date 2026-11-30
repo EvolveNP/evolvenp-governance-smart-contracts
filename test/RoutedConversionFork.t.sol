@@ -186,9 +186,8 @@ contract RoutedConversionForkTest is Test {
         private
         returns (FoundationGrantTreasury.IntakeQuote memory quote)
     {
-        (address signer, uint256 key) = makeAddrAndKey("fork conversion operator");
-        treasury.setConversionOperator(signer, true);
-        quote.signer = signer;
+        (, uint256 key) = makeAddrAndKey("fork donor");
+        quote.signer = _donor;
         quote.salt = keccak256("fork intake");
         quote.plan = _intakePlan;
         bytes32 domain = keccak256(
@@ -205,7 +204,7 @@ contract RoutedConversionForkTest is Test {
                 keccak256(
                     "IntakeQuote(address signer,address contributor,address asset,uint256 amount,bytes32 planHash,bytes32 salt)"
                 ),
-                signer,
+                quote.signer,
                 _donor,
                 _asset,
                 _amount,

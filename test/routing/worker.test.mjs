@@ -81,11 +81,9 @@ test('worker prefers 1inch even when V3 quotes more output', async () => {
 test('intake planner signs and simulates a preferred 1inch quote before an ID exists', async () => {
   const { context, contribution } = fixture();
   const signer = Wallet.createRandom();
-  const donor = address(11);
+  const donor = signer.address;
   const executor = address(10);
   context.provider.getNetwork = async () => ({ chainId: 1n });
-  context.treasury.foundationAddress = async () => address(12);
-  context.treasury.conversionOperators = async candidate => candidate === signer.address;
   context.apiKey = 'test-key';
   context.config.oneInchProtocols = ['UNISWAP_V3'];
   const router = new Interface([
@@ -115,7 +113,9 @@ test('intake planner signs and simulates a preferred 1inch quote before an ID ex
     return [2n, true];
   } };
 
-  const { quote } = await planIntake({ contributor: donor, asset: contribution.asset, amount: 1000n }, context, signer);
+  const input = { contributor: donor, asset: contribution.asset, amount: 1000n };
+  assert.equal(await planIntake(input, context, Wallet.createRandom()), null);
+  const { quote } = await planIntake(input, context, signer);
   assert.equal(quote.plan.primary.backend, BACKEND.ONE_INCH);
   assert.equal(quote.plan.primary.data, data);
   assert.equal(quote.plan.fallbackRoute.backend, BACKEND.V3);
