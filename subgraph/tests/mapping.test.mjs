@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { configureManifest } from '../scripts/configure.mjs';
 
 // Run actual handler code with an in-memory Graph host. graph build checks WASM separately.
 const read = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
@@ -35,7 +34,8 @@ const integer = value => new Integer(value);
 const proxy = hex(1), usdc = hex(2), weth = hex(3), donor = hex(4), foundation = hex(5);
 const entityNames = [...schema.matchAll(/type (\w+) @entity/g)].map(match => match[1]);
 const eventNames = JSON.parse(read('abis/FoundationGrantTreasury.json')).filter(item => item.type === 'event').map(item => item.name);
-function harness() {
+function harness(metadata = { name: 'USD Coin', symbol: 'USDC', decimals: 6 }) {
+  const metadataCalls = [];
   const store = new Map();
   const entities = {};
   const key = value => value instanceof Hex ? value.toHexString() : value;
@@ -57,6 +57,12 @@ function harness() {
   const source = file => stripTypeScriptTypes(read(file).replace(/import\s*\{[^]*?\}\s*from\s*'[^']+';\n/g, ''), { mode: 'strip' }).replace(/export /g, '');
   const dependencies = {
     ...entities, BigInt: Integer,
+    ERC20Metadata: { bind: address => Object.fromEntries(['name', 'symbol', 'decimals'].map(field => [
+      `try_${field}`, () => {
+        metadataCalls.push({ address, field });
+        return { reverted: metadata[field] == null, value: metadata[field] };
+      },
+    ])) },
     FoundationGrantTreasury: { bind: () => ({ foundationAddress: () => foundation, usdc: () => usdc, weth: () => weth }) },
     log: { critical: message => { throw new Error(message); } },
   };
@@ -87,7 +93,7 @@ function harness() {
   };
   const load = (name, id) => entities[name].load(id);
   const all = name => [...store.entries()].filter(([id]) => id.startsWith(`${name}:`)).map(([, value]) => value);
-  return { send, load, all, treasury: () => load('Treasury', proxy.toHexString()),
+  return { send, load, all, metadataCalls, treasury: () => load('Treasury', proxy.toHexString()),
     contribution: id => load('Contribution', `${proxy.toHexString()}-${id}`),
     ticket: id => load('Ticket', `${proxy.toHexString()}-${id}`) };
 }
@@ -188,16 +194,6 @@ test('missing creation history fails instead of fabricating a record', () => {
   assert.throws(() => h.send('TicketCancelled', { ticketId: integer(1) }), /Missing ticket/);
 });
 
-test('deployment configuration requires a nonzero proxy and explicit start block', () => {
-  const template = read('subgraph.template.yaml');
-  assert.throws(() => configureManifest(template, {}));
-  assert.throws(() => configureManifest(template, { network: 'sepolia', Treasury: { address: hex(0).toHexString(), startBlock: 1 } }));
-  assert.throws(() => configureManifest(template, { network: 'sepolia', Treasury: { address: proxy.toHexString(), startBlock: -1 } }));
-  const configured = configureManifest(template, { network: 'sepolia', Treasury: { address: proxy.toHexString(), startBlock: 123 } });
-  assert(configured.includes(`address: "${proxy.toHexString()}"`));
-  assert(configured.includes('startBlock: 123'));
-});
-
 test('one transaction retains separate typed operations with their transaction hash and record links', () => {
   const h = harness();
   receive(h, 1, usdc, 500);
@@ -210,4 +206,42 @@ test('one transaction retains separate typed operations with their transaction h
   assert.equal(operations[0].contribution, h.contribution(1).id);
   assert.equal(operations[1].ticket, h.ticket(1).id);
   assert.equal(operations[2].ticket, h.ticket(1).id);
+});
+
+test('allowlisting saves token metadata and disabling preserves it without token calls', () => {
+  const metadata = { name: 'USD Coin', symbol: 'USDC', decimals: 6 };
+  const h = harness(metadata);
+  const asset = () => h.load('Asset', `${proxy.toHexString()}-${usdc.toHexString()}`);
+  h.send('AssetAllowlistUpdated', { token: usdc, allowed: true });
+  assert.equal(asset().name, 'USD Coin');
+  assert.equal(asset().symbol, 'USDC');
+  assert.equal(asset().decimals, 6);
+  assert.equal(h.metadataCalls.length, 3);
+  assert(h.metadataCalls.every(call => call.address.equals(usdc)));
+  h.send('AssetAllowlistUpdated', { token: usdc, allowed: false });
+  assert.equal(asset().allowed, false);
+  assert.equal(asset().symbol, 'USDC');
+  assert.equal(h.metadataCalls.length, 3);
+  metadata.name = 'Updated token'; metadata.decimals = 0;
+  h.send('AssetAllowlistUpdated', { token: usdc, allowed: true });
+  assert.equal(asset().name, 'Updated token');
+  assert.equal(asset().decimals, 0);
+});
+
+test('metadata failures do not block allowlisting or erase prior successful reads', () => {
+  const metadata = { name: null, symbol: 'TOKEN', decimals: null };
+  const h = harness(metadata);
+  const asset = () => h.load('Asset', `${proxy.toHexString()}-${weth.toHexString()}`);
+  h.send('AssetAllowlistUpdated', { token: weth, allowed: true });
+  assert.equal(asset().allowed, true);
+  assert.equal(asset().name, undefined);
+  assert.equal(asset().symbol, 'TOKEN');
+  assert.equal(asset().decimals, undefined);
+  metadata.symbol = null;
+  h.send('AssetAllowlistUpdated', { token: weth, allowed: true });
+  assert.equal(asset().symbol, 'TOKEN');
+  receive(h, 1, weth, 1000);
+  assert.equal(asset().pendingBalance.toString(), '1000');
+  assert.equal(asset().totalContributed.toString(), '1000');
+  assert.equal(h.metadataCalls.length, 6);
 });

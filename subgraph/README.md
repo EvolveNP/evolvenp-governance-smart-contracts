@@ -81,7 +81,7 @@ The current contract supports primary backend 1 (1inch) or 3 (Uniswap V3) and op
 | Entity | UI use |
 | --- | --- |
 | `Treasury` | Fixed addresses, pause state, available USDC, cumulative direct/converted/paid USDC, pending ticket obligations, counts, current implementation, latest safeguards and integration event references |
-| `Asset` | Asset allowlist, total contributed and pending input in each token's base units |
+| `Asset` | Asset allowlist, token name/symbol/decimals, total contributed and pending input in each token's base units |
 | `Contribution` | Contributor history, original amount, pending input, cumulative USDC, retry timestamp, status and failure counts |
 | `ConversionAttempt` | Per-contribution execution sequence, failed venue logs, settled backend, fallback use, input/output amounts, overall failure/cooldown |
 | `Ticket` | Recipient grants, immutable award details, pending/paid/cancelled status and creation/payment/cancellation transactions |
@@ -137,3 +137,9 @@ Read actual ERC-20 balances and allowances, ETH balances, token metadata, hook r
 `npm run check` verifies all ABI event signatures against the shared manifest template and handler/operation-type coverage. `npm test` executes the actual mapping source with an in-memory Graph host adapter, covering partial conversion, repeated same-transaction attempts, aggregate accounting, ticket payment/cancellation, governance updates, large integers, proxy-scoped IDs, complete operation payloads and transaction hashes, and deployment validation. `npm run codegen` checks schema and ABI binding generation, and `npm run build` compiles the real AssemblyScript mappings to WebAssembly. Configuration tests also verify network switching, invalid settings, atomic generation and deployment argument validation without publishing. The host-adapter tests complement compilation; a deployed Graph Node sync is a separate integration check.
 
 The validated toolchain pins Graph CLI 0.98.1 and graph-ts 0.38.2. Its upstream dependencies currently produce 26 npm audit advisories, including one critical archive-extraction advisory in `decompress`. These dependencies are local generation/build/deployment tooling. Dependency audit findings remain open.
+
+## Asset metadata
+
+Whenever `AssetAllowlistUpdated(token, true)` is indexed, the handler reads the token's `name()`, `symbol()` and `decimals()` at that event's block and stores them as `Asset.name`, `Asset.symbol` and `Asset.decimals`. Each call uses a non-reverting `try_` binding independently. Unavailable or incompatible metadata (including legacy bytes32 name/symbol returns) stays null if never fetched; previously fetched values survive later call failures. Decimals are never assumed to be 18, and zero decimals are supported. Disabling an asset retains its metadata without making new token calls. Re-enabling refreshes successful reads.
+
+Query these fields with the asset in contribution history, conversion queues and governance. Amounts remain in raw token base units; the UI must handle null metadata or use RPC as a fallback. Metadata changes without an allowlist event are not tracked. Deploy a new subgraph version and reindex from the proxy deployment block to populate metadata for existing allowlisted assets.

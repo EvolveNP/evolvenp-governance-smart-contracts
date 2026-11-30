@@ -34,6 +34,9 @@ type Asset @entity(immutable: false) {
   id: ID!
   treasury: Treasury!
   address: Bytes!
+  name: String
+  symbol: String
+  decimals: Int
   allowed: Boolean!
   totalContributed: BigInt!
   pendingBalance: BigInt!

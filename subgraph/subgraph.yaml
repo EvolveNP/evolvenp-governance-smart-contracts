@@ -26,6 +26,8 @@ dataSources:
       abis:
         - name: FoundationGrantTreasury
           file: ./abis/FoundationGrantTreasury.json
+        - name: ERC20Metadata
+          file: ./abis/ERC20Metadata.json
       eventHandlers:
         - event: AssetAllowlistUpdated(indexed address,bool)
           handler: handleAssetAllowlistUpdated

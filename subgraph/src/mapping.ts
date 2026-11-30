@@ -1,3 +1,4 @@
+import { ERC20Metadata } from '../generated/Treasury/ERC20Metadata';
 import { BigInt } from '@graphprotocol/graph-ts';
 import {
   AssetAllowlistUpdated as AssetAllowlistUpdatedLog,
@@ -29,6 +30,16 @@ export function handleAssetAllowlistUpdated(event: AssetAllowlistUpdatedLog): vo
   operation.allowed = event.params.allowed;
   let asset = getAsset(event, event.params.token);
   asset.allowed = event.params.allowed;
+  if (event.params.allowed) {
+    let token = ERC20Metadata.bind(event.params.token);
+    let name = token.try_name();
+    let symbol = token.try_symbol();
+    let decimals = token.try_decimals();
+    // Metadata is optional in ERC-20. Keep unknown fields null and retain prior successful reads.
+    if (!name.reverted) asset.name = name.value;
+    if (!symbol.reverted) asset.symbol = symbol.value;
+    if (!decimals.reverted) asset.decimals = decimals.value;
+  }
   asset.save();
   operation.save();
   treasury.save();

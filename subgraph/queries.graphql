@@ -24,7 +24,7 @@ query ContributorHistory($treasury: String!, $contributor: Bytes!, $first: Int!,
     where: { treasury: $treasury, contributor: $contributor, contributionId_lt: $beforeId }
   ) {
     id contributionId contributor amount timestamp remainingInput cumulativeUSDC nextAttemptAt
-    status failedAttempts attemptCount transactionHash asset { address }
+    status failedAttempts attemptCount transactionHash asset { address name symbol decimals }
   }
 }
 
@@ -36,7 +36,7 @@ query ConversionQueue($treasury: String!, $first: Int!, $afterId: BigInt!) {
     where: { treasury: $treasury, status: PENDING, contributionId_gt: $afterId }
   ) {
     id contributionId contributor amount remainingInput cumulativeUSDC nextAttemptAt failedAttempts
-    asset { address allowed pendingBalance }
+    asset { address name symbol decimals allowed pendingBalance }
   }
 }
 
@@ -77,7 +77,7 @@ query RecipientGrants($treasury: String!, $recipient: Bytes!, $first: Int!, $aft
 
 query Governance($treasury: String!, $first: Int!, $afterId: String!) {
   assets(first: $first, orderBy: id, where: { treasury: $treasury, id_gt: $afterId }) {
-    id address allowed totalContributed pendingBalance updatedAtBlock
+    id address name symbol decimals allowed totalContributed pendingBalance updatedAtBlock
   }
   operators(first: $first, orderBy: id, where: { treasury: $treasury, id_gt: $afterId }) {
     id address allowed updatedAtBlock
