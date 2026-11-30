@@ -8,13 +8,13 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 - USDC contributions increase `availableUSDC` immediately. Other assets stay pending unless a supplied quote settles in the same transaction.
 - For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}(quote)`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded under the WETH asset address, and can be converted using a signed quote.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
-- Pass a signed quote for planner-selected Uniswap V3 execution. Use a zero signer to contribute without swapping. [Planner-backed intake](docs/ROUTING.md#planner-backed-conversion-at-intake)
+- Pass a signed quote for planner-selected 1inch execution with Uniswap V3 fallback. Use a zero signer to contribute without swapping. [Planner-backed intake](docs/ROUTING.md#planner-backed-conversion-at-intake)
 
-Routed conversion executes typed Uniswap V3 exact-input paths with independent V3 TWAP references and an optional gas-bounded alternative V3 path. A statically linked `RoutedConversion` library keeps execution separate from treasury accounting. The route format, backend IDs, and storage layout support future reviewed protocol additions through the Foundation Safe's UUPS upgrade process. See [ROUTING.md](docs/ROUTING.md) for setup and the quote planner / opt-in worker.
+Routed conversion supports full-fill 1inch Classic Swap execution, independent V3 TWAP references, and a gas-bounded Uniswap V3 fallback. A statically linked `RoutedConversion` library keeps execution separate from treasury accounting. The route format, backend IDs, and storage layout support future reviewed protocol additions through the Foundation Safe's UUPS upgrade process. See [ROUTING.md](docs/ROUTING.md) for setup and the quote planner / opt-in worker.
 
 Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `createTickets(tickets)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
 
-Only Uniswap V3 routes are executable in the current implementation. Historical backend IDs and inactive integration fields are reserved for compatibility. Production endpoints and safeguard values require deployment-specific review. See [SPEC.md](docs/SPEC.md) for the implementation plan.
+1inch is the planner's primary route. V3 can execute directly when aggregation is unavailable. Direct V2/V4 backend IDs and integration fields remain reserved for future compatible upgrades. Production endpoints and safeguard values require deployment-specific review. See [SPEC.md](docs/SPEC.md) for the implementation plan.
 
 Run Solidity tests with `forge test --offline -vv`. Install the pinned planner dependency using `npm ci --ignore-scripts`, then run `npm run test:routing`. Solidity production coverage is enforced at 100% for lines, statements, branches and functions.
 

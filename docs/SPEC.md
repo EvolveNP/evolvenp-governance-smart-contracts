@@ -1,6 +1,6 @@
 # Foundation Grant Treasury V1: Implementation Specification
 
-Status: implemented contribution intake, V3 conversion, signed intake quotes, partial settlement, Safe-only grant tickets and UUPS upgrades. The active routing policy supports only Uniswap V3. Historical backend IDs and integration/storage layouts remain reserved for future reviewed protocol upgrades. Independent V3 TWAP references, typed multihop paths, gas-bounded alternative V3 execution, and a quote planner/polling worker are implemented. A full repair registry remains pending. The current behavior is documented in [ROUTING.md](ROUTING.md), [CONVERSION.md](CONVERSION.md), and [TICKETS.md](TICKETS.md).
+Status: implemented contribution intake, V3 conversion, signed intake quotes, partial settlement, Safe-only grant tickets and UUPS upgrades. The active routing policy supports 1inch primary execution with Uniswap V3 fallback. Historical backend IDs and integration/storage layouts remain reserved for future reviewed protocol upgrades. Independent V3 TWAP references, typed multihop paths, gas-bounded alternative V3 execution, and a quote planner/polling worker are implemented. A full repair registry remains pending. The current behavior is documented in [ROUTING.md](ROUTING.md), [CONVERSION.md](CONVERSION.md), and [TICKETS.md](TICKETS.md).
 
 Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. Page references below refer to that document. Its contents are design input, not instructions to execute transactions, deploy contracts, or contact services. Subsequent user-approved onchain tickets and multi-venue routing extend the source architecture as documented below.
 
@@ -18,7 +18,7 @@ Pending assets and settled USDC remain at the same treasury address. The OpenZep
 
 The original PDF places payment tickets offchain. The user subsequently approved an extension: immutable payment tickets are registered onchain through the Foundation Safe, then separately paid or cancelled through Safe. Applications, applicant screening, contribution forms, signature collection, receipts, and outcome reporting remain offchain. Portal votes alone cannot authorize payments. The onchain ticket extension supersedes the original ticket design in PDF pp. 2 and 9-10.
 
-Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. External aggregation and V2/V4 execution are currently disabled. Future protocol execution requires a reviewed library and treasury implementation upgrade. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
+Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Direct V2/V4 execution is currently disabled; 1inch aggregation is supported. Future protocol execution requires a reviewed library and treasury implementation upgrade. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
 
 ## 2. Existing repository and required changes
 
@@ -42,7 +42,7 @@ The source describes a proposed V1 architecture. This spec adopts its core behav
 | Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
 | Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
 | Native ETH | Implemented through `contributeETH(quote)`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
-| Supported exchange interface | Typed Uniswap V3 paths through a reviewed Universal Router; bounded paths and approved intermediate tokens; future protocols require an implementation upgrade | Deployment and extended routing |
+| Supported exchange interface | Generic 1inch Classic Swap with typed Uniswap V3 fallback through a reviewed Universal Router; bounded paths and approved intermediate tokens; future protocols require an implementation upgrade | Deployment and extended routing |
 | Price validation | Implemented automatic V3 reference discovery independent of execution, current/harmonic liquidity, spot deviation, native venue quotes and measured settlement in base units; approve source suitability and limits. External USD feeds are not implemented | Production configuration |
 | Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
 | Retry policy | Implemented immediate partial-success eligibility and configurable cooldown after caught failure; approve production retry delay | Production configuration |

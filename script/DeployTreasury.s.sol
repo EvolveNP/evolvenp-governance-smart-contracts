@@ -112,7 +112,7 @@ contract DeployTreasury is Script {
             minLiquidity: readUint128(json, ".safeguards.minLiquidity")
         });
         config.conversion.integration = RoutedConversion.Integration({
-            oneInchRouter: reservedAddress(json, ".integration.oneInchRouter"),
+            oneInchRouter: vm.parseJsonAddress(json, ".integration.oneInchRouter"),
             universalRouter: vm.parseJsonAddress(json, ".integration.universalRouter"),
             v2Factory: reservedAddress(json, ".integration.v2Factory"),
             v4StateView: reservedAddress(json, ".integration.v4StateView"),
@@ -137,11 +137,12 @@ contract DeployTreasury is Script {
         AssetConversion.validateSafeguards(config.conversion.safeguards);
         RoutedConversion.Integration memory integration = config.conversion.integration;
         require(
-            integration.oneInchRouter == address(0) && integration.v2Factory == address(0)
-                && integration.v4StateView == address(0) && integration.v4Quoter == address(0),
+            integration.v2Factory == address(0) && integration.v4StateView == address(0)
+                && integration.v4Quoter == address(0),
             "Inactive protocol endpoints must be zero"
         );
-        address[3] memory endpoints = [integration.universalRouter, integration.v3Quoter, integration.v3Factory];
+        address[4] memory endpoints =
+            [integration.oneInchRouter, integration.universalRouter, integration.v3Quoter, integration.v3Factory];
         for (uint256 index; index < endpoints.length; ++index) {
             require(endpoints[index].code.length != 0, "Routing endpoint must contain code");
         }

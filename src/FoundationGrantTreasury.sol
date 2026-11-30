@@ -397,7 +397,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit ConversionPauseUpdated(paused);
     }
 
-    /// @notice Configures reviewed V3 router, quoter and factory endpoints while conversions are paused.
+    /// @notice Configures reviewed 1inch and V3 endpoints while conversions are paused.
     /// @param _integration Stable integration tuple; inactive protocol endpoints must be zero.
     function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
@@ -483,7 +483,8 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         AssetConversion.Request memory request =
             AssetConversion.Request(contribution.asset, usdc, _plan.amountIn, _plan.deadline);
         if (
-            _plan.primary.backend != RoutedConversion.Backend.UniswapV3
+            (_plan.primary.backend != RoutedConversion.Backend.OneInch
+                    && _plan.primary.backend != RoutedConversion.Backend.UniswapV3)
                 || (_plan.fallbackRoute.backend != RoutedConversion.Backend.None
                     && _plan.fallbackRoute.backend != RoutedConversion.Backend.UniswapV3)
         ) revert RoutedConversion.UnsupportedBackend();

@@ -21,3 +21,25 @@ interface IV3PathQuoter {
         external
         returns (uint256, uint160[] memory, uint32[] memory, uint256);
 }
+
+interface IOneInchRouter {
+    struct SwapDescription {
+        address srcToken;
+        address dstToken;
+        address srcReceiver;
+        address dstReceiver;
+        uint256 amount;
+        uint256 minReturnAmount;
+        uint256 flags;
+    }
+    /// @notice Executes a full-fill aggregation swap using a reviewed executor program.
+    /// @param _executor Aggregation executor supplied in the swap calldata.
+    /// @param _description Bound token, amount, receiver and minimum-return parameters.
+    /// @param _data Executor-specific route program.
+    /// @return returnAmount Output reported by the router.
+    /// @return spentAmount Input reported spent by the router.
+    function swap(address _executor, SwapDescription calldata _description, bytes calldata _data)
+        external
+        payable
+        returns (uint256 returnAmount, uint256 spentAmount);
+}

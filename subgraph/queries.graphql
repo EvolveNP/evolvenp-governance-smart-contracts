@@ -10,7 +10,7 @@ query TreasuryOverview($treasury: ID!) {
       safeguardsMaxDeadlineDelay safeguardsRetryDelay safeguardsExecutionGasLimit safeguardsMinLiquidity
     }
     integration {
-      integrationUniversalRouter integrationV3Quoter integrationV3Factory
+      integrationOneInchRouter integrationUniversalRouter integrationV3Quoter integrationV3Factory
     }
   }
   _meta { block { number hash } hasIndexingErrors deployment }

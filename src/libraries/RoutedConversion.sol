@@ -5,11 +5,12 @@ import {IERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/IER
 import {SafeERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 import {FullMath} from "../../lib/uniswap-math/FullMath.sol";
 import {IV3Factory, IV3Pool, IV3Quoter} from "../interfaces/IUniswapV3.sol";
-import {IUniversalRouter, IV3PathQuoter} from "../interfaces/IRouting.sol";
+import {IUniversalRouter, IV3PathQuoter, IOneInchRouter} from "../interfaces/IRouting.sol";
 import {AssetConversion} from "./AssetConversion.sol";
 import {PriceReference} from "./PriceReference.sol";
+import {OneInchConversion} from "./OneInchConversion.sol";
 
-/// @notice V3-only execution behind a versioned route format extensible through a reviewed treasury upgrade.
+/// @notice Validated 1inch and V3 execution behind an upgrade-compatible route format.
 library RoutedConversion {
     using SafeERC20 for IERC20;
     uint256 internal constant SCALE = 1e18;
@@ -18,7 +19,7 @@ library RoutedConversion {
 
     enum Backend {
         None,
-        OneInch, // Reserved historical ID; execution is disabled.
+        OneInch,
         UniswapV2, // Reserved historical ID; execution is disabled.
         UniswapV3,
         UniswapV4 // Reserved historical ID; execution is disabled.
@@ -83,13 +84,14 @@ library RoutedConversion {
     error InvalidRouteQuote();
     error InvalidRoutedSettlement();
 
-    /// @notice Configures V3 endpoints while preserving the integration tuple's storage layout.
+    /// @notice Configures 1inch and V3 endpoints while preserving the integration tuple's storage layout.
     function configure(Policy storage _policy, Integration calldata _integration) public {
         if (
-            _integration.oneInchRouter != address(0) || _integration.v2Factory != address(0)
-                || _integration.v4StateView != address(0) || _integration.v4Quoter != address(0)
+            _integration.v2Factory != address(0) || _integration.v4StateView != address(0)
+                || _integration.v4Quoter != address(0)
         ) revert InvalidRoutingConfiguration();
-        address[3] memory endpoints = [_integration.universalRouter, _integration.v3Quoter, _integration.v3Factory];
+        address[4] memory endpoints =
+            [_integration.oneInchRouter, _integration.universalRouter, _integration.v3Quoter, _integration.v3Factory];
         for (uint256 index; index < endpoints.length; ++index) {
             if (endpoints[index].code.length == 0) revert InvalidRoutingConfiguration();
             _policy.endpointHashes[endpoints[index]] = endpoints[index].codehash;
@@ -149,16 +151,26 @@ library RoutedConversion {
         if (_planMinimum > minimum) minimum = _planMinimum;
     }
 
-    /// @notice Accepts only typed V3 paths. Other backend IDs remain reserved for future upgrades.
-    function validate(Policy storage _policy, Route calldata _route, address _asset, address _usdc, uint256, uint256)
-        public
-        view
-    {
-        if (_route.backend != Backend.UniswapV3) revert UnsupportedBackend();
-        _assertEndpoint(_policy, _policy.integration.universalRouter);
-        if (_route.data.length > 8192) revert InvalidPath();
-        Path memory path = abi.decode(_route.data, (Path));
-        _validatePath(_policy, path, _asset, _usdc);
+    /// @notice Validates 1inch full-fill calldata or a typed V3 path.
+    function validate(
+        Policy storage _policy,
+        Route calldata _route,
+        address _asset,
+        address _usdc,
+        uint256 _amount,
+        uint256 _minimum
+    ) public view {
+        if (_route.backend == Backend.OneInch) {
+            _assertEndpoint(_policy, _policy.integration.oneInchRouter);
+            OneInchConversion.validate(_route.data, _asset, _usdc, _amount, _minimum);
+        } else if (_route.backend == Backend.UniswapV3) {
+            _assertEndpoint(_policy, _policy.integration.universalRouter);
+            if (_route.data.length > 8192) revert InvalidPath();
+            Path memory path = abi.decode(_route.data, (Path));
+            _validatePath(_policy, path, _asset, _usdc);
+        } else {
+            revert UnsupportedBackend();
+        }
     }
 
     /// @notice Executes one atomic route and verifies exact input consumption plus measured USDC proceeds.
@@ -183,7 +195,11 @@ library RoutedConversion {
         IERC20 output = IERC20(_request.usdc);
         uint256 inputBefore = input.balanceOf(address(this));
         uint256 outputBefore = output.balanceOf(address(this));
-        _executeUniswap(_policy, _route, _limits, _request, _minimum);
+        if (_route.backend == Backend.OneInch) {
+            _executeOneInch(_policy, _route.data, _request, _minimum, outputBefore);
+        } else {
+            _executeUniswap(_policy, _route, _limits, _request, _minimum);
+        }
         uint256 inputAfter = input.balanceOf(address(this));
         uint256 outputAfter = output.balanceOf(address(this));
         if (inputAfter > inputBefore || inputBefore - inputAfter != _request.amountIn || outputAfter < outputBefore) {
@@ -191,6 +207,26 @@ library RoutedConversion {
         }
         proceeds = outputAfter - outputBefore;
         if (proceeds < _minimum) revert InvalidRoutedSettlement();
+    }
+
+    /// @dev Executes a full-fill aggregation swap and reconciles router reports with measured output.
+    function _executeOneInch(
+        Policy storage _policy,
+        bytes calldata _data,
+        AssetConversion.Request memory _request,
+        uint256 _minimum,
+        uint256 _outputBefore
+    ) private {
+        (address executor, IOneInchRouter.SwapDescription memory description, bytes memory program) =
+            OneInchConversion.validate(_data, _request.asset, _request.usdc, _request.amountIn, _minimum);
+        address router = _policy.integration.oneInchRouter;
+        IERC20(_request.asset).forceApprove(router, _request.amountIn);
+        (uint256 reported, uint256 spent) = IOneInchRouter(router).swap(executor, description, program);
+        IERC20(_request.asset).forceApprove(router, 0);
+        uint256 outputAfter = IERC20(_request.usdc).balanceOf(address(this));
+        if (spent != _request.amountIn || outputAfter < _outputBefore || outputAfter - _outputBefore != reported) {
+            revert InvalidRoutedSettlement();
+        }
     }
 
     /// @dev Executes a V3 command and verifies that no new input dust remains at the router.

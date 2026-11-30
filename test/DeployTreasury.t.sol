@@ -9,7 +9,7 @@ import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {IntakeToken, IntakeWETH} from "./FoundationGrantTreasury.t.sol";
 import {ConversionFactory} from "./ConversionMocks.sol";
-import {RoutingCode, RoutingPathQuoter, RoutingUniversal} from "./RoutedConversion.t.sol";
+import {RoutingCode, RoutingPathQuoter, RoutingUniversal, RoutingOneInch} from "./RoutedConversion.t.sol";
 
 contract DeploymentSafeMock {
     function getOwners() external pure returns (address[] memory owners) {
@@ -39,6 +39,7 @@ contract DeployTreasuryTest is Test {
         writeAddress(".usdc", usdc);
         writeAddress(".weth", weth);
         address factory = address(new ConversionFactory());
+        writeAddress(".integration.oneInchRouter", address(new RoutingOneInch()));
         writeAddress(".integration.universalRouter", address(new RoutingUniversal()));
         writeAddress(".integration.v3Quoter", address(new RoutingPathQuoter(factory)));
         writeAddress(".integration.v3Factory", factory);

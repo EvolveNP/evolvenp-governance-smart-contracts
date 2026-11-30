@@ -7,6 +7,8 @@ import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {IV3Pool} from "../src/interfaces/IUniswapV3.sol";
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {IOneInchRouter} from "../src/interfaces/IRouting.sol";
+import {OneInchConversion} from "../src/libraries/OneInchConversion.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {PriceReference} from "../src/libraries/PriceReference.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
@@ -25,6 +27,56 @@ contract RoutingPathQuoter is ConversionQuoter {
     {
         require(!broken, "quoter unavailable");
         return (fixedQuote == 0 ? _amount * quoteRate / 1e18 : fixedQuote, new uint160[](0), new uint32[](0), 100000);
+    }
+}
+
+contract RoutingOneInch {
+    enum Mode {
+        Normal,
+        RevertSwap,
+        LowOutput,
+        UnderSpend,
+        Misreport,
+        WrongSpent,
+        Reenter,
+        BurnGas,
+        ExtraInput
+    }
+    Mode public mode;
+    uint256 public output;
+    uint256 public calls;
+    uint256 public lastAllowance;
+
+    function setMode(Mode _mode) external {
+        mode = _mode;
+    }
+
+    function setOutput(uint256 _output) external {
+        output = _output;
+    }
+
+    function swap(address _executor, IOneInchRouter.SwapDescription calldata _description, bytes calldata)
+        external
+        payable
+        returns (uint256 returned, uint256 spent)
+    {
+        require(mode != Mode.RevertSwap, "aggregation failed");
+        if (mode == Mode.BurnGas) {
+            while (true) {}
+        }
+        if (mode == Mode.Reenter) {
+            FoundationGrantTreasury(msg.sender).contribute(_description.srcToken, 1, emptyIntakeQuote());
+        }
+        calls++;
+        lastAllowance = IntakeToken(_description.srcToken).allowance(msg.sender, address(this));
+        spent = mode == Mode.UnderSpend ? _description.amount - 1 : _description.amount;
+        require(IntakeToken(_description.srcToken).transferFrom(msg.sender, _executor, spent));
+        returned = output == 0 ? _description.amount * 101 / 100 : output;
+        if (mode == Mode.LowOutput) returned = 1;
+        IntakeToken(_description.dstToken).mint(_description.dstReceiver, returned);
+        if (mode == Mode.Misreport) returned++;
+        if (mode == Mode.WrongSpent) spent--;
+        if (mode == Mode.ExtraInput) IntakeToken(_description.srcToken).mint(msg.sender, _description.amount + 1);
     }
 }
 
@@ -127,6 +179,7 @@ contract RoutedConversionTest is Test {
     ConversionPool internal referencePool;
     RoutingPathQuoter internal quoter;
     RoutingUniversal internal universal;
+    RoutingOneInch internal oneInch;
     RoutingCode internal executor;
     RoutingCode internal hook;
     address internal safe = makeAddr("safe");
@@ -148,8 +201,9 @@ contract RoutedConversionTest is Test {
         executor = new RoutingCode();
         hook = new RoutingCode();
         universal = new RoutingUniversal();
+        oneInch = new RoutingOneInch();
         integration = RoutedConversion.Integration(
-            address(0), address(universal), address(0), address(0), address(0), address(quoter), address(factory)
+            address(oneInch), address(universal), address(0), address(0), address(0), address(quoter), address(factory)
         );
         limits = AssetConversion.Safeguards(1e16, 2e16, 5e16, 1800, 120, 3600, 1500000, 1e12);
         ERC1967Proxy proxy = new ERC1967Proxy(
@@ -313,8 +367,8 @@ contract RoutedConversionTest is Test {
     }
 
     function test_SignedDisabledBackendLeavesAcceptedContributionPending() public {
-        RoutedConversion.Backend[3] memory disabled =
-            [RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV2, RoutedConversion.Backend.UniswapV4];
+        RoutedConversion.Backend[2] memory disabled =
+            [RoutedConversion.Backend.UniswapV2, RoutedConversion.Backend.UniswapV4];
         (, uint256 key) = makeAddrAndKey("intake signer");
         for (uint256 index; index < disabled.length; ++index) {
             FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
@@ -325,7 +379,7 @@ contract RoutedConversionTest is Test {
             assertFalse(settled);
             assertEq(treasury.failedAttempts(id), 0);
         }
-        assertEq(treasury.pendingBalances(address(token)), 4000);
+        assertEq(treasury.pendingBalances(address(token)), 3000);
         assertEq(treasury.availableUSDC(), 0);
         assertEq(universal.calls(), 0);
     }
@@ -456,9 +510,9 @@ contract RoutedConversionTest is Test {
         treasury.executeRoutedSwap(_route(RoutedConversion.Backend.UniswapV3), request, 980);
     }
 
-    function test_OnlyV3BackendsCanExecute() public {
-        RoutedConversion.Backend[3] memory disabled =
-            [RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV2, RoutedConversion.Backend.UniswapV4];
+    function test_OnlyOneInchAndV3BackendsCanExecute() public {
+        RoutedConversion.Backend[2] memory disabled =
+            [RoutedConversion.Backend.UniswapV2, RoutedConversion.Backend.UniswapV4];
         for (uint256 index; index < disabled.length; ++index) {
             vm.expectRevert(RoutedConversion.UnsupportedBackend.selector);
             _attempt(_plan(disabled[index], RoutedConversion.Backend.None));
@@ -525,7 +579,7 @@ contract RoutedConversionTest is Test {
     }
 
     function test_ConfigurationGettersAndPermissions() public {
-        assertEq(treasury.getRoutingIntegration().oneInchRouter, address(0));
+        assertEq(treasury.getRoutingIntegration().oneInchRouter, address(oneInch));
         assertEq(treasury.getRoutingIntegration().v3Quoter, address(quoter));
         assertEq(treasury.getRoutingIntegration().v3Factory, address(factory));
         assertEq(
@@ -765,7 +819,7 @@ contract RoutedConversionTest is Test {
     function test_InactiveEndpointsMustBeZero() public {
         vm.startPrank(safe);
         treasury.setConversionPaused(true);
-        integration.oneInchRouter = address(hook);
+        integration.v2Factory = address(hook);
         vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
         treasury.setRoutingIntegration(integration);
         vm.stopPrank();
@@ -798,7 +852,7 @@ contract RoutedConversionTest is Test {
     function test_LibraryRejectsInactiveBackendBeforeEndpointCalls() public {
         RoutingDefenseHarness harness = new RoutingDefenseHarness();
         vm.expectRevert(RoutedConversion.UnsupportedBackend.selector);
-        harness.invalidBackend(_route(RoutedConversion.Backend.OneInch));
+        harness.invalidBackend(_route(RoutedConversion.Backend.UniswapV2));
     }
 
     function test_FinalInputSettlementRejectsUnexpectedBalanceChange() public {
@@ -852,6 +906,9 @@ contract RoutedConversionTest is Test {
     }
 
     function _route(RoutedConversion.Backend backend) internal view returns (RoutedConversion.Route memory) {
+        if (backend == RoutedConversion.Backend.OneInch) {
+            return RoutedConversion.Route(backend, _aggregation(1000, 980));
+        }
         return
             RoutedConversion.Route(backend, backend == RoutedConversion.Backend.None ? bytes("") : abi.encode(_path()));
     }
@@ -876,7 +933,7 @@ contract RoutedConversionTest is Test {
 
         assertTrue(fresh.conversionPaused());
         assertTrue(fresh.conversionOperators(operator));
-        assertEq(fresh.getRoutingIntegration().oneInchRouter, address(0));
+        assertEq(fresh.getRoutingIntegration().oneInchRouter, address(oneInch));
         (,,, uint32 twapWindow,,,,) = fresh.safeguards();
         assertEq(twapWindow, limits.twapWindow);
         assertEq(fresh.routingPermission(RoutedConversion.Permission.Intermediate, address(hook)), bytes32(uint256(1)));
@@ -989,5 +1046,109 @@ contract RoutedConversionTest is Test {
         assertEq(token.allowance(address(treasury), address(universal)), 0);
         (,,,,,,, uint256 nextAttempt,) = treasury.contributions(1);
         assertEq(nextAttempt, block.timestamp + 3600);
+    }
+
+    function test_OneInchSucceedsWithoutExecutorApprovalAndCreditsActualProceeds() public {
+        usdc.mint(address(treasury), 5000);
+        RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3);
+        assertTrue(_attempt(plan));
+        _assertSettled(1010);
+        assertEq(usdc.balanceOf(address(treasury)), 6010);
+        assertEq(oneInch.calls(), 1);
+        assertEq(universal.calls(), 0);
+        assertEq(oneInch.lastAllowance(), 1000);
+        assertEq(token.allowance(address(treasury), address(oneInch)), 0);
+        assertEq(usdc.allowance(address(treasury), address(oneInch)), 0);
+    }
+
+    function test_AggregatorSettlementAndReentrancyFailures() public {
+        RoutingOneInch.Mode[5] memory modes = [
+            RoutingOneInch.Mode.UnderSpend,
+            RoutingOneInch.Mode.Misreport,
+            RoutingOneInch.Mode.WrongSpent,
+            RoutingOneInch.Mode.Reenter,
+            RoutingOneInch.Mode.ExtraInput
+        ];
+        uint256 snapshot = vm.snapshotState();
+        for (uint256 index; index < modes.length; ++index) {
+            oneInch.setMode(modes[index]);
+            assertFalse(_attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.None)));
+            _assertFailed();
+            assertTrue(vm.revertToState(snapshot));
+        }
+    }
+
+    function test_AggregationRejectsMalformedSelectorAndDescriptions() public {
+        RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.None);
+        bytes[3] memory invalidPayloads = [bytes(hex"01"), bytes(hex"12345678"), new bytes(8193)];
+        for (uint256 index; index < invalidPayloads.length; ++index) {
+            plan.primary.data = invalidPayloads[index];
+            vm.expectRevert(OneInchConversion.InvalidAggregationCall.selector);
+            _attempt(plan);
+        }
+        for (uint256 field; field < 7; ++field) {
+            IOneInchRouter.SwapDescription memory description = IOneInchRouter.SwapDescription(
+                address(token), address(usdc), address(executor), address(treasury), 1000, 980, 0
+            );
+            if (field == 0) description.srcToken = address(bridge);
+            else if (field == 1) description.dstToken = address(bridge);
+            else if (field == 2) description.srcReceiver = donor;
+            else if (field == 3) description.dstReceiver = donor;
+            else if (field == 4) description.amount = 999;
+            else if (field == 5) description.flags = 1;
+            else description.minReturnAmount = 979;
+            plan.primary.data = abi.encodeCall(IOneInchRouter.swap, (address(executor), description, bytes("")));
+            vm.expectRevert(OneInchConversion.InvalidAggregationCall.selector);
+            _attempt(plan);
+        }
+    }
+
+    function _aggregation(uint256 _amount, uint256 _minimum) internal view returns (bytes memory) {
+        return abi.encodeCall(
+            IOneInchRouter.swap,
+            (
+                address(executor),
+                IOneInchRouter.SwapDescription(
+                    address(token), address(usdc), address(executor), address(treasury), _amount, _minimum, 0
+                ),
+                hex"1234"
+            )
+        );
+    }
+
+    function test_OneInchFailureRollsBackAndUsesV3Fallback() public {
+        oneInch.setMode(RoutingOneInch.Mode.RevertSwap);
+        assertTrue(_attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3)));
+        _assertSettled(990);
+        assertEq(oneInch.calls(), 0);
+        assertEq(universal.calls(), 1);
+    }
+
+    function test_OneInchIntakeQuoteSettlesAndFallbackCannotAggregate() public {
+        (, uint256 key) = makeAddrAndKey("intake signer");
+        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+        quote.plan.primary = _route(RoutedConversion.Backend.OneInch);
+        quote.signature = _signatureFor(quote, donor, address(token), 1000, key);
+        vm.prank(donor);
+        (, bool settled) = treasury.contribute(address(token), 1000, quote);
+        assertTrue(settled);
+        assertEq(treasury.availableUSDC(), 1010);
+        vm.expectRevert(RoutedConversion.UnsupportedBackend.selector);
+        _attempt(_plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.OneInch));
+    }
+
+    function test_OneInchInnerOutOfGasPreservesV3FallbackBudget() public {
+        oneInch.setMode(RoutingOneInch.Mode.BurnGas);
+        assertTrue(_attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3)));
+        _assertSettled(990);
+    }
+
+    function test_OneInchLowOutputRollsBackBeforeV3Fallback() public {
+        usdc.mint(address(treasury), 5000);
+        oneInch.setMode(RoutingOneInch.Mode.LowOutput);
+        assertTrue(_attempt(_plan(RoutedConversion.Backend.OneInch, RoutedConversion.Backend.UniswapV3)));
+        _assertSettled(990);
+        assertEq(usdc.balanceOf(address(treasury)), 5990);
+        assertEq(token.balanceOf(address(executor)), 0);
     }
 }
