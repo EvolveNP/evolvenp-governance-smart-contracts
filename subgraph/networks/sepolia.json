@@ -1,6 +1,5 @@
 {
   "network": "sepolia",
-  "subgraphName": null,
   "Treasury": {
     "address": "0x74cf615c1b1e9698328bb6d69993b928310f2ed0",
     "startBlock": 12242993
