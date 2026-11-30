@@ -1,0 +1,25 @@
+{
+  "chainId": "11155111",
+  "deployer": "0xB3FFde53f0076295f2C183f13b4A07dE288Df61D",
+  "foundationSafe": "0xe43420E1f83530AAf8ad94e6904FDbdc3556Da2B",
+  "usdc": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+  "weth": "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",
+  "safeguards": {
+    "slippage": "10000000000000000",
+    "maxPriceImpact": "20000000000000000",
+    "maxDeviation": "20000000000000000",
+    "twapWindow": "1800",
+    "maxDeadlineDelay": "120",
+    "retryDelay": "3600",
+    "executionGasLimit": "1500000",
+    "minLiquidity": "1000000"
+  },
+  "integration": {
+    "oneInchRouter": "0x111111125421cA6dc452d289314280a0f8842A65",
+    "universalRouter": "0x7E4f6c5e954Da5c61B3423D81E2277431Ac043f3",
+    "v3Quoter": "0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3",
+    "v3Factory": "0x0227628f3F023bb0B980b67D528571c95c6DaC1c"
+  },
+  "operators": ["0xB3FFde53f0076295f2C183f13b4A07dE288Df61D"],
+  "permissions": []
+}
