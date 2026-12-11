@@ -14,7 +14,7 @@ Routed conversion supports full-fill 1inch Classic Swap execution, independent V
 
 Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `createTickets(tickets)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
 
-1inch is the planner's primary route. V3 can execute directly when aggregation is unavailable. Direct V2/V4 backend IDs and integration fields remain reserved for future compatible upgrades. Production endpoints and safeguard values require deployment-specific review. See [SPEC.md](docs/SPEC.md) for the implementation plan.
+1inch is the planner's primary route. V3 can execute directly when aggregation is unavailable. The fresh-deployment ABI contains only aggregation and V3 fields. Production endpoints and safeguard values require deployment-specific review. See [SPEC.md](docs/SPEC.md) for the implementation plan.
 
 Run Solidity tests with `forge test --offline -vv`. Install the pinned planner dependency using `npm ci --ignore-scripts`, then run `npm run test:routing`. Solidity production coverage is enforced at 100% for lines, statements, branches and functions.
 
@@ -83,3 +83,5 @@ $ forge --help
 $ anvil --help
 $ cast --help
 ```
+
+Routing cleanup uses a fresh-deployment storage layout and ABI. Deploy a new proxy, configure a new subgraph data source from its deployment block, and update clients; do not upgrade an existing proxy to this layout. Backend IDs are None=0, 1inch=1, Uniswap V3=2.

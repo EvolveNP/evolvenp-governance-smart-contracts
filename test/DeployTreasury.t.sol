@@ -130,22 +130,14 @@ contract DeployTreasuryTest is Test {
 
     function testRejectsIncompatibleRoutingEndpoints() public {
         useConfig("testRejectsIncompatibleRoutingEndpoints");
-        DeployTreasury.Config memory config = script.readConfig(configPath);
         writeAddress(".integration.v3Factory", address(new ConversionFactory()));
         vm.expectRevert("V3 factory mismatch");
         runDeployment();
-        config.conversion.integration.v4StateView = address(new RoutingCode());
-        vm.expectRevert("Inactive protocol endpoints must be zero");
-        script.validate(config);
     }
 
-    function testRejectsReservedAndDuplicatePermissions() public {
-        useConfig("testRejectsReservedAndDuplicatePermissions");
+    function testRejectsDuplicatePermissions() public {
+        useConfig("testRejectsDuplicatePermissions");
         DeployTreasury.Config memory config = script.readConfig(configPath);
-        config.conversion.permissions[0].kind = RoutedConversion.Permission.Reserved;
-        vm.expectRevert("Only V3 intermediate permissions supported");
-        script.validate(config);
-        config.conversion.permissions[0].kind = RoutedConversion.Permission.Intermediate;
         config.conversion.permissions[1] = config.conversion.permissions[0];
         vm.expectRevert("Duplicate routing permission");
         script.validate(config);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, Wallet, ZeroAddress } from 'ethers';
+import { Interface, Wallet } from 'ethers';
 import { planContribution, planIntake } from '../../script/routing/cli.mjs';
 import { BACKEND } from '../../script/routing/planner.mjs';
 
@@ -11,7 +11,7 @@ function fixture() {
   const contribution={id:1n,asset:address(1),remainingInput:1000n,status:0n,nextAttemptAt:0n};
   const context={
     config:{feeTiers:[500],maxCandidates:2,maxPortionChecks:3},operator:address(2),address:address(3),
-    integration:{v3Quoter:address(7),v2Factory:address(4),v4Quoter:address(5),oneInchRouter:address(6)},
+    integration:{v3Quoter:address(7),oneInchRouter:address(6)},
     provider:{getBlock:async()=>({timestamp:10000}),getFeeData:async()=>({gasPrice:0n})},
     treasury:{
       contributions:async()=>contribution,conversionPaused:async()=>false,
@@ -25,8 +25,6 @@ function fixture() {
         quoteExactInputSingle:{staticCall:async()=>[3000_000000n]},
         quoteExactInput:{staticCall:async(path,amount)=>{quotes.push(amount);return [amount*99n/100n,[],[],100000n];}},
       };
-      if(target===address(4))return {getPair:async()=>ZeroAddress};
-      if(target===address(5))return {};
       throw new Error('Unexpected contract access');
     },
   };
@@ -153,7 +151,7 @@ test('worker skips completed, paused, disabled, and cooldown contributions',asyn
 test('worker returns no plan when both 1inch and V3 are unavailable', async () => {
   const { context, simulations } = fixture();
   context.apiKey = 'test-key';
-  context.config.oneInchProtocols = ['UNISWAP_V2', 'UNISWAP_V3', 'UNISWAP_V4'];
+  context.config.oneInchProtocols = ['UNISWAP_V3'];
   context.fetcher = async () => ({ ok: false, status: 503 });
   const factory = context.contractFactory;
   context.contractFactory = target => {

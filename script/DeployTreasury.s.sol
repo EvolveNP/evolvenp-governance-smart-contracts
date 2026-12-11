@@ -114,9 +114,6 @@ contract DeployTreasury is Script {
         config.conversion.integration = RoutedConversion.Integration({
             oneInchRouter: vm.parseJsonAddress(json, ".integration.oneInchRouter"),
             universalRouter: vm.parseJsonAddress(json, ".integration.universalRouter"),
-            v2Factory: reservedAddress(json, ".integration.v2Factory"),
-            v4StateView: reservedAddress(json, ".integration.v4StateView"),
-            v4Quoter: reservedAddress(json, ".integration.v4Quoter"),
             v3Quoter: vm.parseJsonAddress(json, ".integration.v3Quoter"),
             v3Factory: vm.parseJsonAddress(json, ".integration.v3Factory")
         });
@@ -136,11 +133,6 @@ contract DeployTreasury is Script {
         require(config.usdc != config.weth, "USDC and WETH must differ");
         AssetConversion.validateSafeguards(config.conversion.safeguards);
         RoutedConversion.Integration memory integration = config.conversion.integration;
-        require(
-            integration.v2Factory == address(0) && integration.v4StateView == address(0)
-                && integration.v4Quoter == address(0),
-            "Inactive protocol endpoints must be zero"
-        );
         address[4] memory endpoints =
             [integration.oneInchRouter, integration.universalRouter, integration.v3Quoter, integration.v3Factory];
         for (uint256 index; index < endpoints.length; ++index) {
@@ -154,10 +146,6 @@ contract DeployTreasury is Script {
         for (uint256 index; index < config.conversion.permissions.length; ++index) {
             FoundationGrantTreasury.InitialRoutingPermission memory permission = config.conversion.permissions[index];
             require(permission.target.code.length != 0, "Permission target must contain code");
-            require(
-                permission.kind == RoutedConversion.Permission.Intermediate,
-                "Only V3 intermediate permissions supported"
-            );
             for (uint256 prior; prior < index; ++prior) {
                 require(
                     permission.kind != config.conversion.permissions[prior].kind
@@ -165,9 +153,7 @@ contract DeployTreasury is Script {
                     "Duplicate routing permission"
                 );
             }
-            if (permission.kind == RoutedConversion.Permission.Intermediate) {
-                ++intermediates;
-            }
+            ++intermediates;
         }
         require(intermediates <= 4, "At most four intermediate tokens");
     }
@@ -275,13 +261,6 @@ contract DeployTreasury is Script {
         uint256 offset;
         (offset, count) = abi.decode(vm.parseJson(json, key), (uint256, uint256));
         require(offset == 32, "Unexpected broadcast array encoding");
-    }
-
-    function reservedAddress(string memory json, string memory key) private view returns (address) {
-        if (!vm.keyExistsJson(json, key)) return address(0);
-        address value = vm.parseJsonAddress(json, key);
-        require(value == address(0), "Inactive protocol endpoints must be zero");
-        return value;
     }
 
     function readUint(string memory json, string memory key) private pure returns (uint256) {

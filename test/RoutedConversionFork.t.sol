@@ -58,9 +58,6 @@ contract RoutedConversionForkTest is Test {
         config.integration = RoutedConversion.Integration(
             0x111111125421cA6dc452d289314280a0f8842A65,
             0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af,
-            address(0),
-            address(0),
-            address(0),
             V3_QUOTER,
             V3_FACTORY
         );

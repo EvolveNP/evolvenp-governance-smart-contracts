@@ -20,23 +20,16 @@ library RoutedConversion {
     enum Backend {
         None,
         OneInch,
-        UniswapV2, // Reserved historical ID; execution is disabled.
-        UniswapV3,
-        UniswapV4 // Reserved historical ID; execution is disabled.
+        UniswapV3
     }
     enum Permission {
-        Intermediate,
-        Reserved, // Preserves the V4Hook permission ID.
-        V4Hook
+        Intermediate
     }
 
-    // Keep inline integration/policy sizes stable. New protocol state should use a new storage namespace.
+    // Fresh-deployment layout: only active aggregation and V3 endpoints.
     struct Integration {
         address oneInchRouter;
         address universalRouter;
-        address v2Factory;
-        address v4StateView;
-        address v4Quoter;
         address v3Quoter;
         address v3Factory;
     }
@@ -46,15 +39,11 @@ library RoutedConversion {
         mapping(address => bytes32) endpointHashes;
         mapping(address => uint256) intermediateIndexes;
         address[] intermediates;
-        mapping(address => bytes32) hooks;
     }
 
     struct Path {
         address[] tokens;
         uint24[] fees;
-        int24[] tickSpacings;
-        address[] hooks;
-        bytes[] hookData;
     }
 
     struct NativeSwap {
@@ -84,12 +73,8 @@ library RoutedConversion {
     error InvalidRouteQuote();
     error InvalidRoutedSettlement();
 
-    /// @notice Configures 1inch and V3 endpoints while preserving the integration tuple's storage layout.
+    /// @notice Configures and pins the aggregation and V3 endpoints.
     function configure(Policy storage _policy, Integration calldata _integration) public {
-        if (
-            _integration.v2Factory != address(0) || _integration.v4StateView != address(0)
-                || _integration.v4Quoter != address(0)
-        ) revert InvalidRoutingConfiguration();
         address[4] memory endpoints =
             [_integration.oneInchRouter, _integration.universalRouter, _integration.v3Quoter, _integration.v3Factory];
         for (uint256 index; index < endpoints.length; ++index) {
@@ -100,31 +85,20 @@ library RoutedConversion {
         _policy.integration = _integration;
     }
 
-    /// @notice Manages V3 intermediate tokens and permits revocation of historical hook permissions.
-    /// @param _policy Treasury policy.
-    /// @param _kind Permission class.
-    /// @param _target Token or hook address.
-    /// @param _allowed Whether to allow it; revocation remains possible after code disappears.
-    function setPermission(Policy storage _policy, Permission _kind, address _target, bool _allowed) public {
+    /// @notice Manages approved V3 intermediate tokens.
+    function setPermission(Policy storage _policy, Permission, address _target, bool _allowed) public {
         if (_target == address(0) || (_allowed && _target.code.length == 0)) revert InvalidRoutingConfiguration();
-        if (_kind == Permission.Intermediate) {
-            uint256 index = _policy.intermediateIndexes[_target];
-            if (_allowed && index == 0) {
-                if (_policy.intermediates.length == MAX_INTERMEDIATES) revert InvalidRoutingConfiguration();
-                _policy.intermediates.push(_target);
-                _policy.intermediateIndexes[_target] = _policy.intermediates.length;
-            } else if (!_allowed && index != 0) {
-                address last = _policy.intermediates[_policy.intermediates.length - 1];
-                _policy.intermediates[index - 1] = last;
-                _policy.intermediateIndexes[last] = index;
-                _policy.intermediates.pop();
-                delete _policy.intermediateIndexes[_target];
-            }
-        } else if (_kind == Permission.V4Hook && !_allowed) {
-            // Existing hook permissions can be revoked after upgrading a previously configured proxy.
-            delete _policy.hooks[_target];
-        } else {
-            revert InvalidRoutingConfiguration();
+        uint256 index = _policy.intermediateIndexes[_target];
+        if (_allowed && index == 0) {
+            if (_policy.intermediates.length == MAX_INTERMEDIATES) revert InvalidRoutingConfiguration();
+            _policy.intermediates.push(_target);
+            _policy.intermediateIndexes[_target] = _policy.intermediates.length;
+        } else if (!_allowed && index != 0) {
+            address last = _policy.intermediates[_policy.intermediates.length - 1];
+            _policy.intermediates[index - 1] = last;
+            _policy.intermediateIndexes[last] = index;
+            _policy.intermediates.pop();
+            delete _policy.intermediateIndexes[_target];
         }
     }
 
@@ -283,10 +257,7 @@ library RoutedConversion {
             revert InvalidPath();
         }
         uint256 hops = length - 1;
-        if (
-            _path.fees.length != hops || _path.tickSpacings.length != 0 || _path.hooks.length != 0
-                || _path.hookData.length != 0
-        ) revert InvalidPath();
+        if (_path.fees.length != hops) revert InvalidPath();
         for (uint256 index; index < length; ++index) {
             address token = _path.tokens[index];
             if (token.code.length == 0 || (index > 0 && index < hops && _policy.intermediateIndexes[token] == 0)) {

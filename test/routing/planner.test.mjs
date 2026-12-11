@@ -47,7 +47,7 @@ test('fallback is V3, distinct, and cannot weaken the common output floor',()=>{
   const selected=selectCandidates([
     {backend:BACKEND.ONE_INCH,data:'one',expectedOut:1000n,estimatedGas:1n},
     {backend:BACKEND.V3,data:'v3',expectedOut:995n,estimatedGas:1n},
-    {backend:BACKEND.V2,data:'v2',expectedOut:980n,estimatedGas:1n},
+    {backend:99,data:'unsupported',expectedOut:980n,estimatedGas:1n},
   ],0n,0n,10n**16n);
   assert.equal(selected.fallback.backend,BACKEND.V3);
   const plan=buildPlan(1n,1000n,10000n,selected,{backend:BACKEND.ONE_INCH,data:'0xab'});
@@ -91,10 +91,10 @@ test('no fallback is encoded as None and empty bytes',()=>{
   assert.deepEqual(buildPlan(1n,1n,1n,selected).fallbackRoute,{backend:BACKEND.NONE,data:'0x'});
 });
 
-test('V2 and V4 cannot become primary or fallback even with better quotes', () => {
+test('Unsupported IDs cannot become primary or fallback even with better quotes', () => {
   const alternatives = [
-    { backend: BACKEND.V2, data: 'v2', expectedOut: 2000n, estimatedGas: 1n },
-    { backend: BACKEND.V4, data: 'v4', expectedOut: 3000n, estimatedGas: 1n },
+    { backend: 99, data: 'unsupported', expectedOut: 2000n, estimatedGas: 1n },
+    { backend: 100, data: 'unsupported-other', expectedOut: 3000n, estimatedGas: 1n },
   ];
   const v3 = { backend: BACKEND.V3, data: 'v3', expectedOut: 1000n, estimatedGas: 1n };
   const selected = selectCandidates([...alternatives, v3], 0n, 0n, 0n);
@@ -125,7 +125,7 @@ test('V3 alternatives are ranked by output after gas', () => {
 test('plan construction requires supported backends and a validated aggregation route', () => {
   const v3 = { backend: BACKEND.V3, data: '0xab' };
   const oneInch = { backend: BACKEND.ONE_INCH, data: '0xab' };
-  assert.throws(() => buildPlan(1n, 1n, 1n, { primary: { backend: BACKEND.V2, data: '0xab' }, minimum: 1n }), /Unsupported/);
+  assert.throws(() => buildPlan(1n, 1n, 1n, { primary: { backend: 99, data: '0xab' }, minimum: 1n }), /Unsupported/);
   assert.throws(() => buildPlan(1n, 1n, 1n, { primary: v3, fallback: oneInch, minimum: 1n }), /Unsupported/);
   assert.throws(() => buildPlan(1n, 1n, 1n, { primary: oneInch, minimum: 1n }), /Validated aggregation route required/);
 });

@@ -738,21 +738,6 @@
             "internalType": "address"
           },
           {
-            "name": "v2Factory",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v4StateView",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v4Quoter",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
             "name": "v3Quoter",
             "type": "address",
             "internalType": "address"
@@ -854,21 +839,6 @@
                 "internalType": "address"
               },
               {
-                "name": "v2Factory",
-                "type": "address",
-                "internalType": "address"
-              },
-              {
-                "name": "v4StateView",
-                "type": "address",
-                "internalType": "address"
-              },
-              {
-                "name": "v4Quoter",
-                "type": "address",
-                "internalType": "address"
-              },
-              {
                 "name": "v3Quoter",
                 "type": "address",
                 "internalType": "address"
@@ -958,7 +928,7 @@
     "name": "routingPermission",
     "inputs": [
       {
-        "name": "_kind",
+        "name": "",
         "type": "uint8",
         "internalType": "enum RoutedConversion.Permission"
       },
@@ -1090,21 +1060,6 @@
           },
           {
             "name": "universalRouter",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v2Factory",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v4StateView",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v4Quoter",
             "type": "address",
             "internalType": "address"
           },
@@ -1530,21 +1485,6 @@
           },
           {
             "name": "universalRouter",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v2Factory",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v4StateView",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "v4Quoter",
             "type": "address",
             "internalType": "address"
           },

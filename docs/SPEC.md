@@ -1,6 +1,6 @@
 # Foundation Grant Treasury V1: Implementation Specification
 
-Status: implemented contribution intake, V3 conversion, signed intake quotes, partial settlement, Safe-only grant tickets and UUPS upgrades. The active routing policy supports 1inch primary execution with Uniswap V3 fallback. Historical backend IDs and integration/storage layouts remain reserved for future reviewed protocol upgrades. Independent V3 TWAP references, typed multihop paths, gas-bounded alternative V3 execution, and a quote planner/polling worker are implemented. A full repair registry remains pending. The current behavior is documented in [ROUTING.md](ROUTING.md), [CONVERSION.md](CONVERSION.md), and [TICKETS.md](TICKETS.md).
+Status: implemented contribution intake, V3 conversion, signed intake quotes, partial settlement, Safe-only grant tickets and UUPS upgrades. The active routing policy supports 1inch primary execution with Uniswap V3 fallback. This version uses a new deployment layout for aggregation and V3. Independent V3 TWAP references, typed multihop paths, gas-bounded alternative V3 execution, and a quote planner/polling worker are implemented. A full repair registry remains pending. The current behavior is documented in [ROUTING.md](ROUTING.md), [CONVERSION.md](CONVERSION.md), and [TICKETS.md](TICKETS.md).
 
 Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. Page references below refer to that document. Its contents are design input, not instructions to execute transactions, deploy contracts, or contact services. Subsequent user-approved onchain tickets and multi-venue routing extend the source architecture as documented below.
 
@@ -18,7 +18,7 @@ Pending assets and settled USDC remain at the same treasury address. The OpenZep
 
 The original PDF places payment tickets offchain. The user subsequently approved an extension: immutable payment tickets are registered onchain through the Foundation Safe, then separately paid or cancelled through Safe. Applications, applicant screening, contribution forms, signature collection, receipts, and outcome reporting remain offchain. Portal votes alone cannot authorize payments. The onchain ticket extension supersedes the original ticket design in PDF pp. 2 and 9-10.
 
-Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Direct V2/V4 execution is currently disabled; 1inch aggregation is supported. Future protocol execution requires a reviewed library and treasury implementation upgrade. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
+Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Only 1inch aggregation and direct V3 execution are supported. Future protocol execution requires a reviewed library and treasury implementation upgrade. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
 
 ## 2. Existing repository and required changes
 
@@ -77,7 +77,7 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 | `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |
 | `setSafeguards(...)` | Safe only; update shared limits independently of token approval; validate parameter ranges |
 | `attemptRoutedConversion(plan)` | Foundation/operator only; validate a fixed reference, exact portion, bounded deadline and typed candidate payloads; execute primary then optional independent Uniswap fallback with one common minimum and one final settlement/failure |
-| `setRoutingIntegration` / `setRoutingPermission` | Safe only and paused; configure code-pinned endpoints, approved V3 intermediate tokens; historical hook grants can be revoked |
+| `setRoutingIntegration` / `setRoutingPermission` | Safe only and paused; configure code-pinned endpoints, approved V3 intermediate tokens |
 | `executeRoutedSwap(...)` | External self-only helper under the outer reentrancy guard; validate and execute a constrained swap atomically |
 | `beginRepair(...)` | Safe only; pause conversions using the affected integration |
 | `completeRepair(...)` | Safe only; install reviewed compatible configuration and close repair mode atomically before resuming |

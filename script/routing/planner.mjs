@@ -1,8 +1,8 @@
 import { AbiCoder, Interface, getAddress, solidityPacked } from 'ethers';
 
-export const BACKEND = Object.freeze({ NONE: 0, ONE_INCH: 1, V2: 2, V3: 3, V4: 4 });
+export const BACKEND = Object.freeze({ NONE: 0, ONE_INCH: 1, V3: 2 });
 export const SCALE = 10n ** 18n;
-export const PATH_TYPE = 'tuple(address[] tokens,uint24[] fees,int24[] tickSpacings,address[] hooks,bytes[] hookData)';
+export const PATH_TYPE = 'tuple(address[] tokens,uint24[] fees)';
 const coder = AbiCoder.defaultAbiCoder();
 const aggregation = new Interface([
   'function swap(address executor,tuple(address srcToken,address dstToken,address srcReceiver,address dstReceiver,uint256 amount,uint256 minReturnAmount,uint256 flags) desc,bytes data) payable returns(uint256,uint256)',
@@ -10,7 +10,7 @@ const aggregation = new Interface([
 
 /** Encode only structured paths; Universal Router command bytes are constructed by Solidity. */
 export function encodePath(path) {
-  return coder.encode([PATH_TYPE], [{ tickSpacings: [], hooks: [], hookData: [], fees: [], ...path }]);
+  return coder.encode([PATH_TYPE], [{ fees: [], ...path }]);
 }
 
 /** Reject API envelopes and selectors outside the constrained aggregation backend. */

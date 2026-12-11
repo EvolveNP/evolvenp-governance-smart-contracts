@@ -398,7 +398,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @notice Configures reviewed 1inch and V3 endpoints while conversions are paused.
-    /// @param _integration Stable integration tuple; inactive protocol endpoints must be zero.
+    /// @param _integration Aggregation and V3 endpoints.
     function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
         _setRoutingIntegration(_integration);
@@ -411,8 +411,8 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit RoutingIntegrationUpdated(_integration);
     }
 
-    /// @notice Changes V3 intermediate permissions or revokes historical hook permissions while paused.
-    /// @param _kind Permission class; hooks are pinned to their current runtime code.
+    /// @notice Changes V3 intermediate permissions while paused.
+    /// @param _kind Intermediate-token permission class.
     /// @param _target Address whose permission changes.
     /// @param _allowed True to grant permission; false to revoke it.
     function setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed)
@@ -424,8 +424,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @dev Shares permission validation and events between initialization and paused updates.
-    /// @param _kind Permission class.
-    /// @param _target Token or hook whose permission changes.
+    /// @param _target Intermediate token whose permission changes.
     /// @param _allowed Whether to grant the permission.
     function _setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed) private {
         RoutedConversion.setPermission(_routing, _kind, _target, _allowed);
@@ -439,15 +438,10 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @notice Reads routing permissions for service discovery and deployment verification.
-    /// @param _kind Permission class.
-    /// @param _target Token or hook address.
-    /// @return Permission marker (one for an intermediate) or pinned hook runtime hash; zero means disabled.
-    function routingPermission(RoutedConversion.Permission _kind, address _target) external view returns (bytes32) {
-        if (_kind == RoutedConversion.Permission.Intermediate) {
-            return _routing.intermediateIndexes[_target] != 0 ? bytes32(uint256(1)) : bytes32(0);
-        }
-        if (_kind == RoutedConversion.Permission.Reserved) return bytes32(0);
-        return _routing.hooks[_target];
+    /// @param _target Intermediate token address.
+    /// @return One for an approved intermediate token; zero otherwise.
+    function routingPermission(RoutedConversion.Permission, address _target) external view returns (bytes32) {
+        return _routing.intermediateIndexes[_target] != 0 ? bytes32(uint256(1)) : bytes32(0);
     }
 
     /// @notice Attempts one route and, after atomic rollback on failure, an optional independent Uniswap fallback.

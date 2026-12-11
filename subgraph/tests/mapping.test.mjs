@@ -102,7 +102,7 @@ const receive = (h, id, asset, amount, options) => h.send('ContributionReceived'
 }, options);
 function convert(h, input, output, remaining, options) {
   h.send('ContributionConverted', { contributionId: integer(2), asset: weth, inputSpent: integer(input), usdcReceived: integer(output), remainingInput: integer(remaining) }, options);
-  h.send('RouteSettled', { contributionId: integer(2), backend: 3, usedFallback: true }, options);
+  h.send('RouteSettled', { contributionId: integer(2), backend: 2, usedFallback: true }, options);
 }
 const createTicket = (h, id, amount) => h.send('TicketCreated', {
   ticketId: integer(id), recipient: donor, amount: integer(amount), applicationHash: hex(99),
@@ -117,7 +117,7 @@ test('USDC and partial conversions preserve balances across repeated attempts in
   assert.equal(h.contribution(2).status, 'PENDING');
   assert.equal(h.contribution(2).nextAttemptAt.toString(), '1000');
   h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 1 });
-  h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 3 });
+  h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 2 });
   h.send('ConversionFailed', { contributionId: integer(2), nextAttemptAt: integer(2000) });
   assert.equal(h.contribution(2).nextAttemptAt.toString(), '2000');
   convert(h, 600, 70, 0, { timestamp: 2000 });
@@ -160,7 +160,7 @@ test('configuration and upgrade history retains all event payloads and current v
   const h = harness();
   h.send('Initialized', { version: integer(1) });
   h.send('Upgraded', { implementation: hex(42) });
-  const integration = Object.fromEntries(['oneInchRouter', 'universalRouter', 'v2Factory', 'v4StateView', 'v4Quoter', 'v3Quoter', 'v3Factory'].map((name, i) => [name, hex(10 + i)]));
+  const integration = Object.fromEntries(['oneInchRouter', 'universalRouter', 'v3Quoter', 'v3Factory'].map((name, i) => [name, hex(10 + i)]));
   h.send('RoutingIntegrationUpdated', { integration });
   const safeguards = Object.fromEntries(['slippage', 'maxPriceImpact', 'maxDeviation', 'twapWindow', 'maxDeadlineDelay', 'retryDelay', 'executionGasLimit', 'minLiquidity'].map(name => [name, integer(1)]));
   h.send('SafeguardsUpdated', { safeguards });

@@ -164,9 +164,6 @@ type Operation @entity(immutable: true) {
   usedFallback: Boolean
   integrationOneInchRouter: Bytes
   integrationUniversalRouter: Bytes
-  integrationV2Factory: Bytes
-  integrationV4StateView: Bytes
-  integrationV4Quoter: Bytes
   integrationV3Quoter: Bytes
   integrationV3Factory: Bytes
   kind: Int

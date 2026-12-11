@@ -188,7 +188,7 @@ contract RoutedConversionTest is Test {
     RoutingUniversal internal universal;
     RoutingOneInch internal oneInch;
     RoutingCode internal executor;
-    RoutingCode internal hook;
+    RoutingCode internal extraEndpoint;
     address internal safe = makeAddr("safe");
     address internal operator = makeAddr("operator");
     address internal donor = makeAddr("donor");
@@ -206,12 +206,11 @@ contract RoutedConversionTest is Test {
         factory.setPool(address(token), address(usdc), 3000, address(referencePool));
         quoter = new RoutingPathQuoter(address(factory));
         executor = new RoutingCode();
-        hook = new RoutingCode();
+        extraEndpoint = new RoutingCode();
         universal = new RoutingUniversal();
         oneInch = new RoutingOneInch();
-        integration = RoutedConversion.Integration(
-            address(oneInch), address(universal), address(0), address(0), address(0), address(quoter), address(factory)
-        );
+        integration =
+            RoutedConversion.Integration(address(oneInch), address(universal), address(quoter), address(factory));
         limits = AssetConversion.Safeguards(1e16, 2e16, 5e16, 1800, 120, 3600, 1500000, 1e12);
         ERC1967Proxy proxy = new ERC1967Proxy(
             address(new FoundationGrantTreasury()),
@@ -373,24 +372,6 @@ contract RoutedConversionTest is Test {
         return abi.encodePacked(r, s, v);
     }
 
-    function test_SignedDisabledBackendLeavesAcceptedContributionPending() public {
-        RoutedConversion.Backend[2] memory disabled =
-            [RoutedConversion.Backend.UniswapV2, RoutedConversion.Backend.UniswapV4];
-        (, uint256 key) = makeAddrAndKey("donor");
-        for (uint256 index; index < disabled.length; ++index) {
-            FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
-            quote.plan.primary.backend = disabled[index];
-            quote.signature = _signatureFor(quote, donor, address(token), 1000, key);
-            vm.prank(donor);
-            (uint256 id, bool settled) = treasury.contribute(address(token), 1000, quote);
-            assertFalse(settled);
-            assertEq(treasury.failedAttempts(id), 0);
-        }
-        assertEq(treasury.pendingBalances(address(token)), 3000);
-        assertEq(treasury.availableUSDC(), 0);
-        assertEq(universal.calls(), 0);
-    }
-
     function test_EmptyQuoteRecordsContributionWithoutRouting() public {
         vm.prank(donor);
         (uint256 id, bool converted) = treasury.contribute(address(token), 1000, emptyIntakeQuote());
@@ -517,19 +498,6 @@ contract RoutedConversionTest is Test {
         treasury.executeRoutedSwap(_route(RoutedConversion.Backend.UniswapV3), request, 980);
     }
 
-    function test_OnlyOneInchAndV3BackendsCanExecute() public {
-        RoutedConversion.Backend[2] memory disabled =
-            [RoutedConversion.Backend.UniswapV2, RoutedConversion.Backend.UniswapV4];
-        for (uint256 index; index < disabled.length; ++index) {
-            vm.expectRevert(RoutedConversion.UnsupportedBackend.selector);
-            _attempt(_plan(disabled[index], RoutedConversion.Backend.None));
-            vm.expectRevert(RoutedConversion.UnsupportedBackend.selector);
-            _attempt(_plan(RoutedConversion.Backend.UniswapV3, disabled[index]));
-        }
-        assertEq(treasury.failedAttempts(1), 0);
-        assertEq(universal.calls(), 0);
-    }
-
     function test_UnauthorizedAndPausedAttempt() public {
         RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
         vm.expectRevert(FoundationGrantTreasury.OnlyConversionOperator.selector);
@@ -576,13 +544,22 @@ contract RoutedConversionTest is Test {
         vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
         treasury.setRoutingIntegration(integration);
         vm.expectRevert(FoundationGrantTreasury.OnlyFoundation.selector);
-        treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(extraEndpoint), true);
         vm.startPrank(safe);
         vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
         treasury.setRoutingIntegration(integration);
         vm.expectRevert(FoundationGrantTreasury.ConversionUnavailable.selector);
-        treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(extraEndpoint), true);
         vm.stopPrank();
+    }
+
+    function test_FreshRoutingAbiContainsOnlyActiveEndpointsAndPathFields() public view {
+        assertEq(uint256(RoutedConversion.Backend.None), 0);
+        assertEq(uint256(RoutedConversion.Backend.OneInch), 1);
+        assertEq(uint256(RoutedConversion.Backend.UniswapV3), 2);
+        assertEq(abi.encode(integration).length, 4 * 32);
+        RoutedConversion.Path memory path = _path();
+        assertEq(abi.encode(path).length, 256);
     }
 
     function test_ConfigurationGettersAndPermissions() public {
@@ -593,16 +570,11 @@ contract RoutedConversionTest is Test {
             treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(bridge)), bytes32(uint256(1))
         );
         assertEq(treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(token)), bytes32(0));
-        assertEq(treasury.routingPermission(RoutedConversion.Permission.V4Hook, address(hook)), bytes32(0));
         vm.startPrank(safe);
         treasury.setConversionPaused(true);
-        vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
-        treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), true);
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), false);
-        treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), false);
         vm.stopPrank();
         assertEq(treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(bridge)), bytes32(0));
-        assertEq(treasury.routingPermission(RoutedConversion.Permission.V4Hook, address(hook)), bytes32(0));
     }
 
     function test_V3MultiHopAcrossFeeTiers() public {
@@ -621,15 +593,6 @@ contract RoutedConversionTest is Test {
         _assertSettled(990);
     }
 
-    function test_ReservedPermissionCannotBeGranted() public {
-        vm.startPrank(safe);
-        treasury.setConversionPaused(true);
-        vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
-        treasury.setRoutingPermission(RoutedConversion.Permission.Reserved, address(executor), true);
-        vm.stopPrank();
-        assertEq(treasury.routingPermission(RoutedConversion.Permission.Reserved, address(executor)), bytes32(0));
-    }
-
     function test_ChangedEndpointRejected() public {
         vm.etch(address(universal), hex"60006000fd");
         vm.expectRevert(RoutedConversion.EndpointChanged.selector);
@@ -637,7 +600,7 @@ contract RoutedConversionTest is Test {
     }
 
     function test_UnsafePathEncodingsRejected() public {
-        for (uint256 scenario; scenario < 9; ++scenario) {
+        for (uint256 scenario; scenario < 6; ++scenario) {
             RoutedConversion.Path memory path = _path();
             RoutedConversion.Backend backend = RoutedConversion.Backend.UniswapV3;
             if (scenario == 0) {
@@ -647,14 +610,8 @@ contract RoutedConversionTest is Test {
             } else if (scenario == 2) {
                 path.fees = new uint24[](0);
             } else if (scenario == 3) {
-                path.tickSpacings = new int24[](1);
-            } else if (scenario == 4) {
-                path.hooks = new address[](1);
-            } else if (scenario == 5) {
-                path.hookData = new bytes[](1);
-            } else if (scenario == 6) {
                 path.tokens[1] = address(token);
-            } else if (scenario == 7) {
+            } else if (scenario == 4) {
                 path.tokens = new address[](3);
                 path.tokens[0] = address(token);
                 path.tokens[1] = donor;
@@ -755,16 +712,17 @@ contract RoutedConversionTest is Test {
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(usdc), true);
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(token), true);
         vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
-        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(hook), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(extraEndpoint), true);
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), false);
         treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge), false);
-        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(hook), true);
+        treasury.setRoutingPermission(RoutedConversion.Permission.Intermediate, address(extraEndpoint), true);
         vm.stopPrank();
         assertEq(
             treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(token)), bytes32(uint256(1))
         );
         assertEq(
-            treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(hook)), bytes32(uint256(1))
+            treasury.routingPermission(RoutedConversion.Permission.Intermediate, address(extraEndpoint)),
+            bytes32(uint256(1))
         );
     }
 
@@ -823,15 +781,6 @@ contract RoutedConversionTest is Test {
         plan.primary.data = abi.encode(path);
     }
 
-    function test_InactiveEndpointsMustBeZero() public {
-        vm.startPrank(safe);
-        treasury.setConversionPaused(true);
-        integration.v2Factory = address(hook);
-        vm.expectRevert(RoutedConversion.InvalidRoutingConfiguration.selector);
-        treasury.setRoutingIntegration(integration);
-        vm.stopPrank();
-    }
-
     function test_ReferenceCanUseCompleteApprovedBridge() public {
         _installBridgePools();
         referencePool.setOracleBroken(true);
@@ -859,7 +808,7 @@ contract RoutedConversionTest is Test {
     function test_LibraryRejectsInactiveBackendBeforeEndpointCalls() public {
         RoutingDefenseHarness harness = new RoutingDefenseHarness();
         vm.expectRevert(RoutedConversion.UnsupportedBackend.selector);
-        harness.invalidBackend(_route(RoutedConversion.Backend.UniswapV2));
+        harness.invalidBackend(_route(RoutedConversion.Backend.None));
     }
 
     function test_FinalInputSettlementRejectsUnexpectedBalanceChange() public {
@@ -882,18 +831,6 @@ contract RoutedConversionTest is Test {
         assertEq(treasury.failedAttempts(1), 1);
     }
 
-    function test_LegacyHookPermissionsCanBeRevoked() public {
-        stdstore.target(address(treasury)).sig(treasury.routingPermission.selector)
-            .with_key(uint256(RoutedConversion.Permission.V4Hook)).with_key(address(hook))
-            .checked_write(address(hook).codehash);
-        assertEq(treasury.routingPermission(RoutedConversion.Permission.V4Hook, address(hook)), address(hook).codehash);
-        vm.startPrank(safe);
-        treasury.setConversionPaused(true);
-        treasury.setRoutingPermission(RoutedConversion.Permission.V4Hook, address(hook), false);
-        vm.stopPrank();
-        assertEq(treasury.routingPermission(RoutedConversion.Permission.V4Hook, address(hook)), bytes32(0));
-    }
-
     function _installBridgePools() internal {
         ConversionPool first = new ConversionPool(address(token), address(bridge));
         ConversionPool second = new ConversionPool(address(bridge), address(usdc));
@@ -907,9 +844,6 @@ contract RoutedConversionTest is Test {
         path.tokens[1] = address(usdc);
         path.fees = new uint24[](1);
         path.fees[0] = 3000;
-        path.tickSpacings = new int24[](0);
-        path.hooks = new address[](path.tickSpacings.length);
-        path.hookData = new bytes[](path.tickSpacings.length);
     }
 
     function _route(RoutedConversion.Backend backend) internal view returns (RoutedConversion.Route memory) {
@@ -930,8 +864,9 @@ contract RoutedConversionTest is Test {
 
     function test_InitializeInstallsConversionConfigurationWhilePaused() public {
         FoundationGrantTreasury.ConversionConfig memory config = _initialConfig();
-        config.permissions[0] =
-            FoundationGrantTreasury.InitialRoutingPermission(RoutedConversion.Permission.Intermediate, address(hook));
+        config.permissions[0] = FoundationGrantTreasury.InitialRoutingPermission(
+            RoutedConversion.Permission.Intermediate, address(extraEndpoint)
+        );
         ERC1967Proxy proxy = new ERC1967Proxy(
             address(new FoundationGrantTreasury()),
             abi.encodeCall(FoundationGrantTreasury.initialize, (safe, address(usdc), address(weth), config))
@@ -943,7 +878,10 @@ contract RoutedConversionTest is Test {
         assertEq(fresh.getRoutingIntegration().oneInchRouter, address(oneInch));
         (,,, uint32 twapWindow,,,,) = fresh.safeguards();
         assertEq(twapWindow, limits.twapWindow);
-        assertEq(fresh.routingPermission(RoutedConversion.Permission.Intermediate, address(hook)), bytes32(uint256(1)));
+        assertEq(
+            fresh.routingPermission(RoutedConversion.Permission.Intermediate, address(extraEndpoint)),
+            bytes32(uint256(1))
+        );
     }
 
     function test_CannotResumeLegacyProxyWithoutRoutedEndpoints() public {
@@ -972,10 +910,6 @@ contract RoutedConversionTest is Test {
         config = _initialConfig();
         config.operators[0] = address(0);
         _expectInitializationRevert(implementation, config, FoundationGrantTreasury.InvalidAddress.selector);
-
-        config = _initialConfig();
-        config.permissions[0].kind = RoutedConversion.Permission.Reserved;
-        _expectInitializationRevert(implementation, config, RoutedConversion.InvalidRoutingConfiguration.selector);
     }
 
     function _expectInitializationRevert(

@@ -18,8 +18,7 @@ contract InitializationEndpoint {
 
 function conversionConfig(address _endpoint) pure returns (FoundationGrantTreasury.ConversionConfig memory config) {
     config.safeguards = AssetConversion.Safeguards(1e16, 2e16, 5e16, 1800, 120, 3600, 1500000, 1);
-    config.integration =
-        RoutedConversion.Integration(_endpoint, _endpoint, address(0), address(0), address(0), _endpoint, _endpoint);
+    config.integration = RoutedConversion.Integration(_endpoint, _endpoint, _endpoint, _endpoint);
     config.operators = new address[](0);
     config.permissions = new FoundationGrantTreasury.InitialRoutingPermission[](0);
 }

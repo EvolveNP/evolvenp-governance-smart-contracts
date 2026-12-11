@@ -227,9 +227,6 @@ export function handleRoutingIntegrationUpdated(event: RoutingIntegrationUpdated
   let operation = recordOperation(event, treasury, "ROUTING_INTEGRATION_UPDATED");
   operation.integrationOneInchRouter = event.params.integration.oneInchRouter;
   operation.integrationUniversalRouter = event.params.integration.universalRouter;
-  operation.integrationV2Factory = event.params.integration.v2Factory;
-  operation.integrationV4StateView = event.params.integration.v4StateView;
-  operation.integrationV4Quoter = event.params.integration.v4Quoter;
   operation.integrationV3Quoter = event.params.integration.v3Quoter;
   operation.integrationV3Factory = event.params.integration.v3Factory;
   treasury.integration = operation.id;

@@ -74,7 +74,7 @@ Index from the proxy deployment block. The constructor initializes the proxy ato
 
 The ABI is included at `abis/FoundationGrantTreasury.json`, so installation, code generation, compilation, and queries work independently of the parent repository. When upgrading contract behavior, update this ABI, mappings, and schema together and reindex if replay semantics change. Compare the ABI with a fresh contract artifact when changing the contracts. The current project handles upgrade events, while new implementation events or accounting changes require corresponding mapping changes.
 
-The current contract supports primary backend 1 (1inch) or 3 (Uniswap V3) and optional V3 fallback. Backend IDs 2 and 4 and their inactive integration fields remain available for decoding historical records. New configurations require the 1inch router and V3 router/quoter/factory; inactive V2/V4 endpoints are zero.
+The fresh-deployment contract supports primary backend 1 (1inch) or 2 (Uniswap V3), with optional V3 fallback. The integration event contains only the 1inch router, Universal Router, V3 quoter and V3 factory. Deploy a new subgraph version for the new proxy from its deployment block; this ABI must not index the previous implementation.
 
 ## Entities used by the UI
 
@@ -86,7 +86,7 @@ The current contract supports primary backend 1 (1inch) or 3 (Uniswap V3) and op
 | `ConversionAttempt` | Per-contribution execution sequence, failed venue logs, settled backend, fallback use, input/output amounts, overall failure/cooldown |
 | `Ticket` | Recipient grants, immutable award details, pending/paid/cancelled status and creation/payment/cancellation transactions |
 | `Operator` | Latest conversion operator permission |
-| `RoutingPermission` | Latest intermediate-token or hook permission and its kind |
+| `RoutingPermission` | Latest intermediate-token permission and its kind |
 | `Operation` | Unified event history with an `OperationType` enum, transaction hash, block/log ordering, complete event payload and contribution/ticket/attempt relationships |
 
 Contributions have `PENDING` and `CONVERTED` states. Tickets have `PENDING`, `PAID`, and `CANCELLED` states. Derive partial conversion from positive cumulative USDC and remaining input. Derive cooldown eligibility using block time and `nextAttemptAt`. A transaction sender may be a Safe executor or relayer; use `Contribution.contributor` and `Ticket.recipient` for identity filters.
@@ -130,7 +130,7 @@ All amounts and counters are GraphQL `BigInt` values serialized as decimal strin
 
 ## Data supplied by other integrations
 
-Read actual ERC-20 balances and allowances, ETH balances, token metadata, hook runtime-code hashes, and current contract preflight state through RPC. The treasury events provide permission booleans; they do not emit the pinned hook hash. Unsigned estimates, quote expiry, reference validation errors, Safe owners/threshold/signature collection/proposals, transaction failures without treasury logs, and service-worker health come from their own RPC or backend adapters. Applications and review decisions come from the application backend. The subgraph indexes the treasury proxy's logs, so external Safe and token events are outside this data source. Native ETH is recorded as WETH by the contribution event; inspect the intake transaction or application submission record to label its original form.
+Read actual ERC-20 balances and allowances, ETH balances, token metadata and current contract preflight state through RPC. Unsigned estimates, quote expiry, reference validation errors, Safe owners/threshold/signature collection/proposals, transaction failures without treasury logs, and service-worker health come from their own RPC or backend adapters. Applications and review decisions come from the application backend. The subgraph indexes the treasury proxy's logs, so external Safe and token events are outside this data source. Native ETH is recorded as WETH by the contribution event; inspect the intake transaction or application submission record to label its original form.
 
 ## Validation
 

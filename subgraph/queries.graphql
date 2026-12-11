@@ -108,8 +108,8 @@ query OperationDetails($id: ID!) {
     attempt { id sequence status }
     token allowed contributionId asset inputSpent usdcReceived remainingInput contributor amount
     nextAttemptAt operator paused ticketId recipient version backend usedFallback kind target
-    integrationOneInchRouter integrationUniversalRouter integrationV2Factory integrationV4StateView
-    integrationV4Quoter integrationV3Quoter integrationV3Factory
+    integrationOneInchRouter integrationUniversalRouter
+    integrationV3Quoter integrationV3Factory
     safeguardsSlippage safeguardsMaxPriceImpact safeguardsMaxDeviation safeguardsTwapWindow
     safeguardsMaxDeadlineDelay safeguardsRetryDelay safeguardsExecutionGasLimit safeguardsMinLiquidity
     applicationHash implementation
