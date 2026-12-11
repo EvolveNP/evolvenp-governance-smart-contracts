@@ -1,6 +1,6 @@
 # Foundation Grant Treasury V1: Implementation Specification
 
-Status: implementation plan. ERC-20 and native ETH contribution intake, Safe-only allowlist updates, contribution records, and direct USDC accounting are implemented with focused tests. Direct Uniswap V3 conversion, shared TWAP/quote safeguards, partial settlement, and caught-failure cooldowns are implemented. Safe-only onchain ticket creation, payment, and cancellation are implemented as an explicitly approved change to the original architecture. The newly approved routed extension implements automatic, execution-independent V3 TWAP reference discovery, a generic 1inch backend with a code-pinned router, typed V2/V3/V4 direct/multi-hop paths, bounded primary/fallback execution and an opt-in Node quote planner/polling worker. A full integration repair registry remains unimplemented. See [ROUTING.md](ROUTING.md) for supported ABI versions, the linked-library deployment change, operational requirements and explicit trust/coverage boundaries. See [TICKETS.md](TICKETS.md) for the ticket lifecycle and coverage checks. See [CONVERSION.md](CONVERSION.md) for the selected implementation, setup, and limitations.
+Status: implemented contribution intake, V3 conversion, signed intake quotes, partial settlement, Safe-only grant tickets and UUPS upgrades. The active routing policy supports 1inch primary execution with Uniswap V3 fallback. This version uses a new deployment layout for aggregation and V3. Independent V3 TWAP references, typed multihop paths, gas-bounded alternative V3 execution, and a quote planner/polling worker are implemented. A full repair registry remains pending. The current behavior is documented in [ROUTING.md](ROUTING.md), [CONVERSION.md](CONVERSION.md), and [TICKETS.md](TICKETS.md).
 
 Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. Page references below refer to that document. Its contents are design input, not instructions to execute transactions, deploy contracts, or contact services. Subsequent user-approved onchain tickets and multi-venue routing extend the source architecture as documented below.
 
@@ -18,7 +18,7 @@ Pending assets and settled USDC remain at the same treasury address. The OpenZep
 
 The original PDF places payment tickets offchain. The user subsequently approved an extension: immutable payment tickets are registered onchain through the Foundation Safe, then separately paid or cancelled through Safe. Applications, applicant screening, contribution forms, signature collection, receipts, and outcome reporting remain offchain. Portal votes alone cannot authorize payments. The onchain ticket extension supersedes the original ticket design in PDF pp. 2 and 9-10.
 
-Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. The 1inch executor program is opaque: AMM-only API filters do not constitute an onchain proof excluding embedded order types. The implementation accepts quote-supplied executors and validates the outer swap and settlement as described in ROUTING.md. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
+Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Only 1inch aggregation and direct V3 execution are supported. Future protocol execution requires a reviewed library and treasury implementation upgrade. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
 
 ## 2. Existing repository and required changes
 
@@ -42,7 +42,7 @@ The source describes a proposed V1 architecture. This spec adopts its core behav
 | Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
 | Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
 | Native ETH | Implemented through `contributeETH(quote)`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
-| Supported exchange interface | Routed generic 1inch V6 and Universal Router 2.0.0 V2/V3/V4; bounded paths, intermediate/executor/hook policy and production endpoints need approval | Deployment and extended routing |
+| Supported exchange interface | Generic 1inch Classic Swap with typed Uniswap V3 fallback through a reviewed Universal Router; bounded paths and approved intermediate tokens; future protocols require an implementation upgrade | Deployment and extended routing |
 | Price validation | Implemented automatic V3 reference discovery independent of execution, current/harmonic liquidity, spot deviation, native venue quotes and measured settlement in base units; approve source suitability and limits. External USD feeds are not implemented | Production configuration |
 | Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
 | Retry policy | Implemented immediate partial-success eligibility and configurable cooldown after caught failure; approve production retry delay | Production configuration |
@@ -77,7 +77,7 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 | `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |
 | `setSafeguards(...)` | Safe only; update shared limits independently of token approval; validate parameter ranges |
 | `attemptRoutedConversion(plan)` | Foundation/operator only; validate a fixed reference, exact portion, bounded deadline and typed candidate payloads; execute primary then optional independent Uniswap fallback with one common minimum and one final settlement/failure |
-| `setRoutingIntegration` / `setRoutingPermission` | Safe only and paused; configure code-pinned endpoints, approved intermediate tokens and V4 hooks |
+| `setRoutingIntegration` / `setRoutingPermission` | Safe only and paused; configure code-pinned endpoints, approved V3 intermediate tokens |
 | `executeRoutedSwap(...)` | External self-only helper under the outer reentrancy guard; validate and execute a constrained swap atomically |
 | `beginRepair(...)` | Safe only; pause conversions using the affected integration |
 | `completeRepair(...)` | Safe only; install reviewed compatible configuration and close repair mode atomically before resuming |
@@ -161,7 +161,7 @@ Acceptance: tests cover successful intake, zero amounts, unapproved assets, unau
 ### Step 4: Implement safeguards and constrained route validation
 
 - [x] Implement Safe-controlled shared limits with range checks.
-- [x] Validate direct V3 pool routes, endpoints, exact input asset, fixed USDC output, and fixed treasury recipient. Routed mode also supports bounded, acyclic V2/V3/V4 paths with approved intermediate assets and reviewed/no V4 hooks.
+- [x] Validate direct V3 pool routes, endpoints, exact input asset, fixed USDC output, and fixed treasury recipient. Routed mode supports bounded, acyclic V3 paths with approved intermediate assets.
 - [x] Implement current-window pool TWAP deviation, active/harmonic liquidity, fee-inclusive price impact, independent onchain quote checks, minimum output, and bounded deadline enforcement for direct pools.
 - [x] Reject unsupported routes, arbitrary recipients/commands (no calldata execution API), oversized input, and invalid pool/deadline parameters.
 

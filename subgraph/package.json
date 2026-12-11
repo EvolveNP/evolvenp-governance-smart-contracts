@@ -1,0 +1,23 @@
+{
+  "name": "foundation-grant-treasury-subgraph",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "prepare:sepolia": "mustache networks/sepolia.json subgraph.template.yaml > subgraph.yaml.tmp && mv subgraph.yaml.tmp subgraph.yaml",
+    "codegen": "npm run prepare:sepolia && graph codegen",
+    "build:sepolia": "npm run build",
+    "deploy:sepolia": "npm run deploy",
+    "build": "npm run codegen && graph build",
+    "deploy": "npm run build && graph deploy foundation-grant-treasury --deploy-key ${DEPLOY_KEY}"
+  },
+  "dependencies": {
+    "@graphprotocol/graph-ts": "0.38.2"
+  },
+  "devDependencies": {
+    "@graphprotocol/graph-cli": "0.98.1",
+    "mustache": "4.2.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

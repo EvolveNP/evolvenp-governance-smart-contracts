@@ -1,0 +1,129 @@
+# Entity IDs use lowercase proxy address plus '-' plus decimal record ID.
+# A subgraph endpoint is scoped to its configured network.
+query TreasuryOverview($treasury: ID!) {
+  treasury(id: $treasury) {
+    id address foundation usdc weth conversionPaused implementation initializedVersion
+    availableUSDC totalDirectUSDC totalConvertedUSDC totalPaidUSDC pendingTicketUSDC
+    contributionCount ticketCount lastBlock lastTimestamp
+    safeguards {
+      safeguardsSlippage safeguardsMaxPriceImpact safeguardsMaxDeviation safeguardsTwapWindow
+      safeguardsMaxDeadlineDelay safeguardsRetryDelay safeguardsExecutionGasLimit safeguardsMinLiquidity
+    }
+    integration {
+      integrationOneInchRouter integrationUniversalRouter integrationV3Quoter integrationV3Factory
+    }
+  }
+  _meta { block { number hash } hasIndexingErrors deployment }
+}
+
+query ContributorHistory($treasury: String!, $contributor: Bytes!, $first: Int!, $beforeId: BigInt!) {
+  contributions(
+    first: $first
+    orderBy: contributionId
+    orderDirection: desc
+    where: { treasury: $treasury, contributor: $contributor, contributionId_lt: $beforeId }
+  ) {
+    id contributionId contributor amount timestamp remainingInput cumulativeUSDC nextAttemptAt
+    status failedAttempts attemptCount transactionHash asset { address name symbol decimals }
+  }
+}
+
+query ConversionQueue($treasury: String!, $first: Int!, $afterId: BigInt!) {
+  contributions(
+    first: $first
+    orderBy: contributionId
+    orderDirection: asc
+    where: { treasury: $treasury, status: PENDING, contributionId_gt: $afterId }
+  ) {
+    id contributionId contributor amount remainingInput cumulativeUSDC nextAttemptAt failedAttempts
+    asset { address name symbol decimals allowed pendingBalance }
+  }
+}
+
+query ContributionAttempts($contribution: String!, $first: Int!, $afterSequence: BigInt!) {
+  conversionAttempts(
+    first: $first
+    orderBy: sequence
+    orderDirection: asc
+    where: { contribution: $contribution, sequence_gt: $afterSequence }
+  ) {
+    id sequence status transactionHash blockNumber timestamp inputSpent usdcReceived
+    settledBackend usedFallback nextAttemptAt
+    operations(first: 2, where: { type: ROUTE_ATTEMPT_FAILED }, orderBy: sequence) {
+      type backend transactionHash logIndex sequence
+    }
+  }
+}
+
+query GrantTickets($treasury: String!, $first: Int!, $beforeId: BigInt!) {
+  tickets(
+    first: $first
+    orderBy: ticketId
+    orderDirection: desc
+    where: { treasury: $treasury, ticketId_lt: $beforeId }
+  ) {
+    id ticketId recipient amount applicationHash status createdAt creationTransaction
+    paidAt paymentTransaction cancelledAt cancellationTransaction
+  }
+}
+
+query RecipientGrants($treasury: String!, $recipient: Bytes!, $first: Int!, $afterId: BigInt!) {
+  tickets(
+    first: $first
+    orderBy: ticketId
+    where: { treasury: $treasury, recipient: $recipient, ticketId_gt: $afterId }
+  ) { id ticketId amount applicationHash status paymentTransaction }
+}
+
+query Governance($treasury: String!, $first: Int!, $afterId: String!) {
+  assets(first: $first, orderBy: id, where: { treasury: $treasury, id_gt: $afterId }) {
+    id address name symbol decimals allowed totalContributed pendingBalance updatedAtBlock
+  }
+  operators(first: $first, orderBy: id, where: { treasury: $treasury, id_gt: $afterId }) {
+    id address allowed updatedAtBlock
+  }
+  routingPermissions(first: $first, orderBy: id, where: { treasury: $treasury, id_gt: $afterId }) {
+    id kind target allowed updatedAtBlock
+  }
+}
+
+query OperationFeed($treasury: String!, $first: Int!, $beforeSequence: BigInt!) {
+  operations(
+    first: $first
+    orderBy: sequence
+    orderDirection: desc
+    where: { treasury: $treasury, sequence_lt: $beforeSequence }
+  ) {
+    id type sequence transactionHash logIndex blockNumber timestamp sender
+    contribution { id contributionId }
+    ticket { id ticketId }
+  }
+}
+
+query OperationDetails($id: ID!) {
+  operation(id: $id) {
+    id type transactionHash blockNumber timestamp logIndex sender
+    contribution { id contributionId }
+    ticket { id ticketId }
+    attempt { id sequence status }
+    token allowed contributionId asset inputSpent usdcReceived remainingInput contributor amount
+    nextAttemptAt operator paused ticketId recipient version backend usedFallback kind target
+    integrationOneInchRouter integrationUniversalRouter
+    integrationV3Quoter integrationV3Factory
+    safeguardsSlippage safeguardsMaxPriceImpact safeguardsMaxDeviation safeguardsTwapWindow
+    safeguardsMaxDeadlineDelay safeguardsRetryDelay safeguardsExecutionGasLimit safeguardsMinLiquidity
+    applicationHash implementation
+  }
+}
+
+query OperationsByType($treasury: String!, $type: OperationType!, $first: Int!, $beforeSequence: BigInt!) {
+  operations(
+    first: $first
+    orderBy: sequence
+    orderDirection: desc
+    where: { treasury: $treasury, type: $type, sequence_lt: $beforeSequence }
+  ) {
+    id type transactionHash sequence blockNumber timestamp
+    contributionId ticketId amount recipient backend usedFallback
+  }
+}

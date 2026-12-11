@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Interface, Wallet, ZeroAddress } from 'ethers';
+import { Interface, Wallet } from 'ethers';
 import { planContribution, planIntake } from '../../script/routing/cli.mjs';
 import { BACKEND } from '../../script/routing/planner.mjs';
 
@@ -11,7 +11,7 @@ function fixture() {
   const contribution={id:1n,asset:address(1),remainingInput:1000n,status:0n,nextAttemptAt:0n};
   const context={
     config:{feeTiers:[500],maxCandidates:2,maxPortionChecks:3},operator:address(2),address:address(3),
-    integration:{v3Quoter:address(7),v2Factory:address(4),v4Quoter:address(5),oneInchRouter:address(6)},
+    integration:{v3Quoter:address(7),oneInchRouter:address(6)},
     provider:{getBlock:async()=>({timestamp:10000}),getFeeData:async()=>({gasPrice:0n})},
     treasury:{
       contributions:async()=>contribution,conversionPaused:async()=>false,
@@ -25,8 +25,6 @@ function fixture() {
         quoteExactInputSingle:{staticCall:async()=>[3000_000000n]},
         quoteExactInput:{staticCall:async(path,amount)=>{quotes.push(amount);return [amount*99n/100n,[],[],100000n];}},
       };
-      if(target===address(4))return {getPair:async()=>ZeroAddress};
-      if(target===address(5))return {};
       throw new Error('Unexpected contract access');
     },
   };
@@ -52,7 +50,7 @@ test('worker reduces unsafe portions with fresh quotes and bounded work',async()
   assert.equal(await planContribution(1n,context),null);
 });
 
-test('worker selects a 1inch executor without a permission lookup', async () => {
+test('worker prefers 1inch even when V3 quotes more output', async () => {
   const { context, contribution, simulations } = fixture();
   context.apiKey = 'test-key';
   context.config.oneInchProtocols = ['UNISWAP_V3'];
@@ -68,7 +66,7 @@ test('worker selects a 1inch executor without a permission lookup', async () => 
   context.fetcher = async url => ({
     ok: true,
     json: async () => url.includes('/quote?')
-      ? { dstAmount: '995', gas: '100000' }
+      ? { dstAmount: '989', gas: '100000' }
       : { tx: { to: context.integration.oneInchRouter, value: '0', data } },
   });
   const result = await planContribution(1n, context);
@@ -78,14 +76,12 @@ test('worker selects a 1inch executor without a permission lookup', async () => 
   assert.equal(simulations.length, 1);
 });
 
-test('intake planner signs and simulates the best supported quote before an ID exists', async () => {
+test('intake planner signs and simulates a preferred 1inch quote before an ID exists', async () => {
   const { context, contribution } = fixture();
   const signer = Wallet.createRandom();
-  const donor = address(11);
+  const donor = signer.address;
   const executor = address(10);
   context.provider.getNetwork = async () => ({ chainId: 1n });
-  context.treasury.foundationAddress = async () => address(12);
-  context.treasury.conversionOperators = async candidate => candidate === signer.address;
   context.apiKey = 'test-key';
   context.config.oneInchProtocols = ['UNISWAP_V3'];
   const router = new Interface([
@@ -101,7 +97,7 @@ test('intake planner signs and simulates the best supported quote before an ID e
     return {
       ok: true,
       json: async () => url.includes('/quote?')
-        ? { dstAmount: '995', gas: '100000' }
+        ? { dstAmount: '989', gas: '100000' }
         : { tx: { to: context.integration.oneInchRouter, value: '0', data } },
     };
   };
@@ -115,7 +111,9 @@ test('intake planner signs and simulates the best supported quote before an ID e
     return [2n, true];
   } };
 
-  const { quote } = await planIntake({ contributor: donor, asset: contribution.asset, amount: 1000n }, context, signer);
+  const input = { contributor: donor, asset: contribution.asset, amount: 1000n };
+  assert.equal(await planIntake(input, context, Wallet.createRandom()), null);
+  const { quote } = await planIntake(input, context, signer);
   assert.equal(quote.plan.primary.backend, BACKEND.ONE_INCH);
   assert.equal(quote.plan.primary.data, data);
   assert.equal(quote.plan.fallbackRoute.backend, BACKEND.V3);
@@ -148,4 +146,20 @@ test('worker skips completed, paused, disabled, and cooldown contributions',asyn
   context.treasury.conversionPaused=async()=>true;assert.equal(await planContribution(1n,context),null);
   context.treasury.conversionPaused=async()=>false;context.treasury.assetAllowed=async()=>false;
   assert.equal(await planContribution(1n,context),null);
+});
+
+test('worker returns no plan when both 1inch and V3 are unavailable', async () => {
+  const { context, simulations } = fixture();
+  context.apiKey = 'test-key';
+  context.config.oneInchProtocols = ['UNISWAP_V3'];
+  context.fetcher = async () => ({ ok: false, status: 503 });
+  const factory = context.contractFactory;
+  context.contractFactory = target => {
+    assert.equal(target, context.integration.v3Quoter);
+    const quoter = factory(target);
+    quoter.quoteExactInput.staticCall = async () => { throw new Error('Missing V3 liquidity'); };
+    return quoter;
+  };
+  assert.equal(await planContribution(1n, context), null);
+  assert.equal(simulations.length, 0);
 });

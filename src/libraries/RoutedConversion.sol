@@ -5,20 +5,12 @@ import {IERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/IER
 import {SafeERC20} from "../../lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 import {FullMath} from "../../lib/uniswap-math/FullMath.sol";
 import {IV3Factory, IV3Pool, IV3Quoter} from "../interfaces/IUniswapV3.sol";
-import {
-    IOneInchRouter,
-    IUniversalRouter,
-    IV2Factory,
-    IV2Pair,
-    IV3PathQuoter,
-    IV4StateView,
-    IV4Routing
-} from "../interfaces/IRouting.sol";
+import {IUniversalRouter, IV3PathQuoter, IOneInchRouter} from "../interfaces/IRouting.sol";
 import {AssetConversion} from "./AssetConversion.sol";
 import {PriceReference} from "./PriceReference.sol";
 import {OneInchConversion} from "./OneInchConversion.sol";
 
-/// @notice Typed 1inch and Uniswap V2/V3/V4 execution, with governance-pinned references and bounded paths.
+/// @notice Validated 1inch and V3 execution behind an upgrade-compatible route format.
 library RoutedConversion {
     using SafeERC20 for IERC20;
     uint256 internal constant SCALE = 1e18;
@@ -28,22 +20,16 @@ library RoutedConversion {
     enum Backend {
         None,
         OneInch,
-        UniswapV2,
-        UniswapV3,
-        UniswapV4
+        UniswapV3
     }
     enum Permission {
-        Intermediate,
-        Reserved, // Preserves the V4Hook permission ID.
-        V4Hook
+        Intermediate
     }
 
+    // Fresh-deployment layout: only active aggregation and V3 endpoints.
     struct Integration {
         address oneInchRouter;
         address universalRouter;
-        address v2Factory;
-        address v4StateView;
-        address v4Quoter;
         address v3Quoter;
         address v3Factory;
     }
@@ -53,15 +39,11 @@ library RoutedConversion {
         mapping(address => bytes32) endpointHashes;
         mapping(address => uint256) intermediateIndexes;
         address[] intermediates;
-        mapping(address => bytes32) hooks;
     }
 
     struct Path {
         address[] tokens;
         uint24[] fees;
-        int24[] tickSpacings;
-        address[] hooks;
-        bytes[] hookData;
     }
 
     struct NativeSwap {
@@ -91,58 +73,32 @@ library RoutedConversion {
     error InvalidRouteQuote();
     error InvalidRoutedSettlement();
 
-    /// @notice Installs reviewed endpoints and records runtime hashes; the caller must require a governance pause.
-    /// @param _policy Treasury routing policy storage.
-    /// @param _integration Reviewed router, factory and V4 lens/quoter addresses.
+    /// @notice Configures and pins the aggregation and V3 endpoints.
     function configure(Policy storage _policy, Integration calldata _integration) public {
-        address[7] memory endpoints = [
-            _integration.oneInchRouter,
-            _integration.universalRouter,
-            _integration.v2Factory,
-            _integration.v4StateView,
-            _integration.v4Quoter,
-            _integration.v3Quoter,
-            _integration.v3Factory
-        ];
+        address[4] memory endpoints =
+            [_integration.oneInchRouter, _integration.universalRouter, _integration.v3Quoter, _integration.v3Factory];
         for (uint256 index; index < endpoints.length; ++index) {
             if (endpoints[index].code.length == 0) revert InvalidRoutingConfiguration();
             _policy.endpointHashes[endpoints[index]] = endpoints[index].codehash;
         }
-        if (IV3Quoter(_integration.v3Quoter).factory() != _integration.v3Factory) {
-            revert InvalidRoutingConfiguration();
-        }
-        address manager = IUniversalRouter(_integration.universalRouter).poolManager();
-        if (
-            manager.code.length == 0 || IV4StateView(_integration.v4StateView).poolManager() != manager
-                || IV4StateView(_integration.v4Quoter).poolManager() != manager
-        ) revert InvalidRoutingConfiguration();
+        if (IV3Quoter(_integration.v3Quoter).factory() != _integration.v3Factory) revert InvalidRoutingConfiguration();
         _policy.integration = _integration;
     }
 
-    /// @notice Grants or revokes an intermediate-token or hook permission.
-    /// @param _policy Treasury policy.
-    /// @param _kind Permission class.
-    /// @param _target Token or hook address.
-    /// @param _allowed Whether to allow it; revocation remains possible after code disappears.
-    function setPermission(Policy storage _policy, Permission _kind, address _target, bool _allowed) public {
+    /// @notice Manages approved V3 intermediate tokens.
+    function setPermission(Policy storage _policy, Permission, address _target, bool _allowed) public {
         if (_target == address(0) || (_allowed && _target.code.length == 0)) revert InvalidRoutingConfiguration();
-        if (_kind == Permission.Intermediate) {
-            uint256 index = _policy.intermediateIndexes[_target];
-            if (_allowed && index == 0) {
-                if (_policy.intermediates.length == MAX_INTERMEDIATES) revert InvalidRoutingConfiguration();
-                _policy.intermediates.push(_target);
-                _policy.intermediateIndexes[_target] = _policy.intermediates.length;
-            } else if (!_allowed && index != 0) {
-                address last = _policy.intermediates[_policy.intermediates.length - 1];
-                _policy.intermediates[index - 1] = last;
-                _policy.intermediateIndexes[last] = index;
-                _policy.intermediates.pop();
-                delete _policy.intermediateIndexes[_target];
-            }
-        } else if (_kind == Permission.V4Hook) {
-            _policy.hooks[_target] = _allowed ? _target.codehash : bytes32(0);
-        } else {
-            revert InvalidRoutingConfiguration();
+        uint256 index = _policy.intermediateIndexes[_target];
+        if (_allowed && index == 0) {
+            if (_policy.intermediates.length == MAX_INTERMEDIATES) revert InvalidRoutingConfiguration();
+            _policy.intermediates.push(_target);
+            _policy.intermediateIndexes[_target] = _policy.intermediates.length;
+        } else if (!_allowed && index != 0) {
+            address last = _policy.intermediates[_policy.intermediates.length - 1];
+            _policy.intermediates[index - 1] = last;
+            _policy.intermediateIndexes[last] = index;
+            _policy.intermediates.pop();
+            delete _policy.intermediateIndexes[_target];
         }
     }
 
@@ -169,13 +125,7 @@ library RoutedConversion {
         if (_planMinimum > minimum) minimum = _planMinimum;
     }
 
-    /// @notice Validates input-bound routes before execution, without accepting arbitrary Universal Router commands.
-    /// @param _policy Treasury policy.
-    /// @param _route Backend-specific raw 1inch calldata or ABI-encoded Path.
-    /// @param _asset Contribution input token.
-    /// @param _usdc Fixed settlement token.
-    /// @param _amount Exact selected input portion.
-    /// @param _minimum Common minimum USDC floor.
+    /// @notice Validates 1inch full-fill calldata or a typed V3 path.
     function validate(
         Policy storage _policy,
         Route calldata _route,
@@ -184,15 +134,16 @@ library RoutedConversion {
         uint256 _amount,
         uint256 _minimum
     ) public view {
-        if (_route.backend == Backend.None) revert UnsupportedBackend();
         if (_route.backend == Backend.OneInch) {
             _assertEndpoint(_policy, _policy.integration.oneInchRouter);
             OneInchConversion.validate(_route.data, _asset, _usdc, _amount, _minimum);
-        } else {
+        } else if (_route.backend == Backend.UniswapV3) {
             _assertEndpoint(_policy, _policy.integration.universalRouter);
             if (_route.data.length > 8192) revert InvalidPath();
             Path memory path = abi.decode(_route.data, (Path));
-            _validatePath(_policy, path, _route.backend, _asset, _usdc);
+            _validatePath(_policy, path, _asset, _usdc);
+        } else {
+            revert UnsupportedBackend();
         }
     }
 
@@ -232,12 +183,7 @@ library RoutedConversion {
         if (proceeds < _minimum) revert InvalidRoutedSettlement();
     }
 
-    /// @dev Executes a full-fill swap through the code-pinned aggregator router and checks router-reported settlement.
-    /// @param _policy Endpoint policy.
-    /// @param _data Generic swap calldata.
-    /// @param _request Input-bound amount and output.
-    /// @param _minimum Common output floor.
-    /// @param _outputBefore Pre-swap USDC balance.
+    /// @dev Executes a full-fill aggregation swap and reconciles router reports with measured output.
     function _executeOneInch(
         Policy storage _policy,
         bytes calldata _data,
@@ -257,7 +203,7 @@ library RoutedConversion {
         }
     }
 
-    /// @dev Builds one swap command, with canonical settlement actions for V4, and verifies no new input dust remains.
+    /// @dev Executes a V3 command and verifies that no new input dust remains at the router.
     /// @param _policy Governance policy.
     /// @param _route Candidate path and protocol.
     /// @param _limits Shared limits.
@@ -283,13 +229,7 @@ library RoutedConversion {
         if (outputAfter < outputBefore || outputAfter - outputBefore < swap.minimum) revert InvalidRoutedSettlement();
     }
 
-    /// @dev Quotes a typed path and constructs only the supported Universal Router command/action sequence.
-    /// @param _policy Endpoint policy.
-    /// @param _route Candidate protocol and path.
-    /// @param _limits Shared quote-slippage and liquidity limits.
-    /// @param _request Input-bound amount and output.
-    /// @param _minimum Common output floor.
-    /// @return swap Canonical command payload and independently enforced minimum.
+    /// @dev Quotes and encodes a V3 exact-input command with the independent minimum floor.
     function _buildSwap(
         Policy storage _policy,
         Route calldata _route,
@@ -298,74 +238,26 @@ library RoutedConversion {
         uint256 _minimum
     ) private returns (NativeSwap memory swap) {
         Path memory path = abi.decode(_route.data, (Path));
-        bytes memory packedPath;
-        IV4Routing.PathKey[] memory v4Path;
-        uint256 quote;
-        if (_route.backend == Backend.UniswapV2) {
-            _assertEndpoint(_policy, _policy.integration.v2Factory);
-            quote = _v2Quote(path, _policy.integration.v2Factory, _request.amountIn, _limits.minLiquidity);
-            swap.commands = hex"08";
-        } else if (_route.backend == Backend.UniswapV3) {
-            _assertEndpoint(_policy, _policy.integration.v3Quoter);
-            packedPath = _v3Path(path, _policy.integration.v3Factory, _limits.minLiquidity);
-            (quote,,,) = IV3PathQuoter(_policy.integration.v3Quoter).quoteExactInput(packedPath, _request.amountIn);
-            swap.commands = hex"00";
-        } else {
-            _assertEndpoint(_policy, _policy.integration.v4StateView);
-            _assertEndpoint(_policy, _policy.integration.v4Quoter);
-            v4Path = _v4Path(path, _policy.integration.v4StateView, _limits.minLiquidity);
-            (quote,) = IV4Routing(_policy.integration.v4Quoter)
-                .quoteExactInput(IV4Routing.QuoteExactParams(_request.asset, v4Path, uint128(_request.amountIn)));
-            swap.commands = hex"10";
-        }
+        _assertEndpoint(_policy, _policy.integration.v3Quoter);
+        bytes memory packedPath = _v3Path(path, _policy.integration.v3Factory, _limits.minLiquidity);
+        (uint256 quote,,,) = IV3PathQuoter(_policy.integration.v3Quoter).quoteExactInput(packedPath, _request.amountIn);
         if (quote == 0) revert InvalidRouteQuote();
         swap.minimum = FullMath.mulDiv(quote, SCALE - _limits.slippage, SCALE);
         if (swap.minimum < _minimum) swap.minimum = _minimum;
+        swap.commands = hex"00";
         swap.inputs = new bytes[](1);
-        if (_route.backend == Backend.UniswapV2) {
-            swap.inputs[0] = abi.encode(address(this), _request.amountIn, swap.minimum, path.tokens, false);
-        } else if (_route.backend == Backend.UniswapV3) {
-            swap.inputs[0] = abi.encode(address(this), _request.amountIn, swap.minimum, packedPath, false);
-        } else {
-            if (swap.minimum > type(uint128).max) revert InvalidRouteQuote();
-            bytes[] memory actions = new bytes[](3);
-            actions[0] = abi.encode(
-                IV4Routing.ExactInputParams(_request.asset, v4Path, uint128(_request.amountIn), uint128(swap.minimum))
-            );
-            actions[1] = abi.encode(_request.asset, _request.amountIn, false);
-            actions[2] = abi.encode(_request.usdc, swap.minimum);
-            // SWAP_EXACT_IN, SETTLE from router balance, TAKE_ALL to msgSender (the treasury).
-            swap.inputs[0] = abi.encode(hex"070b0f", actions);
-        }
+        // Universal Router 2.1.2 requires a per-hop price array. The treasury enforces swap.minimum.
+        swap.inputs[0] = abi.encode(address(this), _request.amountIn, swap.minimum, packedPath, false, new uint256[](0));
     }
 
-    /// @dev Enforces bounded, acyclic token paths and protocol-specific fee/hook encodings.
-    /// @param _policy Intermediate and hook permissions.
-    /// @param _path Decoded candidate.
-    /// @param _backend Uniswap version.
-    /// @param _asset Expected input.
-    /// @param _usdc Expected output.
-    function _validatePath(Policy storage _policy, Path memory _path, Backend _backend, address _asset, address _usdc)
-        private
-        view
-    {
+    /// @dev Enforces bounded, acyclic V3 token paths and approved intermediate tokens.
+    function _validatePath(Policy storage _policy, Path memory _path, address _asset, address _usdc) private view {
         uint256 length = _path.tokens.length;
         if (length < 2 || length > 4 || _path.tokens[0] != _asset || _path.tokens[length - 1] != _usdc) {
             revert InvalidPath();
         }
         uint256 hops = length - 1;
-        if (_backend == Backend.UniswapV2) {
-            if (_path.fees.length != 0) revert InvalidPath();
-        } else if (_path.fees.length != hops) {
-            revert InvalidPath();
-        }
-        if (_backend == Backend.UniswapV4) {
-            if (_path.tickSpacings.length != hops || _path.hooks.length != hops || _path.hookData.length != hops) {
-                revert InvalidPath();
-            }
-        } else if (_path.tickSpacings.length != 0 || _path.hooks.length != 0 || _path.hookData.length != 0) {
-            revert InvalidPath();
-        }
+        if (_path.fees.length != hops) revert InvalidPath();
         for (uint256 index; index < length; ++index) {
             address token = _path.tokens[index];
             if (token.code.length == 0 || (index > 0 && index < hops && _policy.intermediateIndexes[token] == 0)) {
@@ -374,47 +266,6 @@ library RoutedConversion {
             for (uint256 previous; previous < index; ++previous) {
                 if (token == _path.tokens[previous]) revert InvalidPath();
             }
-            if (_backend == Backend.UniswapV4 && index < hops) {
-                address hook = _path.hooks[index];
-                if (hook != address(0) && (_policy.hooks[hook] == bytes32(0) || hook.codehash != _policy.hooks[hook])) {
-                    revert InvalidPath();
-                }
-                if (
-                    _path.hookData[index].length > 256 || _path.tickSpacings[index] <= 0
-                        || _path.tickSpacings[index] > 32767
-                        || (_path.fees[index] > 1_000_000 && _path.fees[index] != 0x800000)
-                ) revert InvalidPath();
-            }
-        }
-    }
-
-    /// @dev Quotes canonical V2 pools using the standard 0.3% fee and validates their reserves/liquidity.
-    /// @param _path Token path.
-    /// @param _factory Reviewed V2 factory matching the configured Universal Router deployment.
-    /// @param _amount Exact input.
-    /// @param _minimum Minimum geometric reserve liquidity.
-    /// @return quote Constant-product output quote.
-    function _v2Quote(Path memory _path, address _factory, uint256 _amount, uint128 _minimum)
-        private
-        view
-        returns (uint256 quote)
-    {
-        quote = _amount;
-        for (uint256 index; index + 1 < _path.tokens.length; ++index) {
-            address first = _path.tokens[index];
-            address second = _path.tokens[index + 1];
-            IV2Pair pair = IV2Pair(IV2Factory(_factory).getPair(first, second));
-            if (
-                address(pair).code.length == 0 || pair.token0() != (first < second ? first : second)
-                    || pair.token1() != (first < second ? second : first)
-            ) revert InvalidPath();
-            (uint112 reserve0, uint112 reserve1,) = pair.getReserves();
-            if (reserve0 == 0 || reserve1 == 0 || uint256(reserve0) * reserve1 < uint256(_minimum) * _minimum) {
-                revert InsufficientRouteLiquidity();
-            }
-            (uint256 inputReserve, uint256 outputReserve) = first < second ? (reserve0, reserve1) : (reserve1, reserve0);
-            uint256 withFee = quote * 997;
-            quote = FullMath.mulDiv(withFee, outputReserve, inputReserve * 1000 + withFee);
         }
     }
 
@@ -430,39 +281,6 @@ library RoutedConversion {
             if (pool.code.length == 0) revert InvalidPath();
             if (IV3Pool(pool).liquidity() < _minimum) revert InsufficientRouteLiquidity();
             packed = abi.encodePacked(packed, _path.fees[index], _path.tokens[index + 1]);
-        }
-    }
-
-    /// @dev Constructs V4 path keys and checks initialized pool state and active liquidity.
-    /// @param _path Validated V4 path including reviewed hook data.
-    /// @param _stateView Reviewed lens attached to the router's PoolManager.
-    /// @param _minimum Minimum active V4 liquidity.
-    /// @return keys Canonical V4 path keys.
-    function _v4Path(Path memory _path, address _stateView, uint128 _minimum)
-        private
-        view
-        returns (IV4Routing.PathKey[] memory keys)
-    {
-        keys = new IV4Routing.PathKey[](_path.fees.length);
-        for (uint256 index; index < keys.length; ++index) {
-            address first = _path.tokens[index];
-            address second = _path.tokens[index + 1];
-            bytes32 id = keccak256(
-                abi.encode(
-                    first < second ? first : second,
-                    first < second ? second : first,
-                    _path.fees[index],
-                    _path.tickSpacings[index],
-                    _path.hooks[index]
-                )
-            );
-            (uint160 sqrtPrice,,,) = IV4StateView(_stateView).getSlot0(id);
-            if (sqrtPrice == 0 || IV4StateView(_stateView).getLiquidity(id) < _minimum) {
-                revert InsufficientRouteLiquidity();
-            }
-            keys[index] = IV4Routing.PathKey(
-                second, _path.fees[index], _path.tickSpacings[index], _path.hooks[index], _path.hookData[index]
-            );
         }
     }
 

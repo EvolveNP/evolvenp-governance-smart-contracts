@@ -193,7 +193,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// @notice Accepts an ERC-20 contribution and attempts a signed route after recording it.
     /// @param _asset Allowlisted contribution token.
     /// @param _amount Exact contribution amount in base units.
-    /// @param _quote Operator-authorized route for this donor and amount, or a zero signer to skip conversion.
+    /// @param _quote Contributor-signed route for this donor and amount, or a zero signer to skip conversion.
     /// @return contributionId Newly recorded contribution ID.
     /// @return converted Whether the quoted portion converted.
     function contribute(address _asset, uint256 _amount, IntakeQuote calldata _quote)
@@ -220,7 +220,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @notice Wraps and records native ETH, then attempts a signed WETH conversion route.
-    /// @param _quote Operator-authorized route for this donor and ETH amount, or a zero signer to skip conversion.
+    /// @param _quote Contributor-signed route for this donor and ETH amount, or a zero signer to skip conversion.
     /// @return contributionId Newly recorded contribution ID.
     /// @return converted Whether the quoted portion converted.
     function contributeETH(IntakeQuote calldata _quote)
@@ -298,16 +298,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         }
     }
 
-    /// @notice Verifies an operator quote and attempts its routes inside the intake rollback boundary.
+    /// @notice Verifies a contributor-signed quote and attempts its routes inside the intake rollback boundary.
     /// @param _contributionId Contribution already recorded by this transaction.
     /// @param _quote Single-use, donor-bound authorization with a zero contribution ID in its plan.
     /// @return Whether the quoted input portion settled.
     function executeIntakeQuote(uint256 _contributionId, IntakeQuote calldata _quote) external returns (bool) {
         if (msg.sender != address(this)) revert OnlySelf();
-        if (_quote.signer != foundationAddress && !conversionOperators[_quote.signer]) return false;
         if (_quote.plan.contributionId != 0) return false;
 
         Contribution storage contribution = contributions[_contributionId];
+        if (_quote.signer != contribution.contributor) return false;
         bytes32 domain = keccak256(
             abi.encode(
                 INTAKE_DOMAIN_TYPEHASH,
@@ -397,8 +397,8 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit ConversionPauseUpdated(paused);
     }
 
-    /// @notice Configures reviewed 1inch and Universal Router endpoints while conversions are paused.
-    /// @param _integration Router, V2 factory, V4 state lens and V4 quoter addresses; runtime hashes are pinned.
+    /// @notice Configures reviewed 1inch and V3 endpoints while conversions are paused.
+    /// @param _integration Aggregation and V3 endpoints.
     function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
         _setRoutingIntegration(_integration);
@@ -411,8 +411,8 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit RoutingIntegrationUpdated(_integration);
     }
 
-    /// @notice Changes an intermediate-token or V4-hook permission while paused.
-    /// @param _kind Permission class; hooks are pinned to their current runtime code.
+    /// @notice Changes V3 intermediate permissions while paused.
+    /// @param _kind Intermediate-token permission class.
     /// @param _target Address whose permission changes.
     /// @param _allowed True to grant permission; false to revoke it.
     function setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed)
@@ -424,8 +424,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @dev Shares permission validation and events between initialization and paused updates.
-    /// @param _kind Permission class.
-    /// @param _target Token or hook whose permission changes.
+    /// @param _target Intermediate token whose permission changes.
     /// @param _allowed Whether to grant the permission.
     function _setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed) private {
         RoutedConversion.setPermission(_routing, _kind, _target, _allowed);
@@ -439,15 +438,10 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @notice Reads routing permissions for service discovery and deployment verification.
-    /// @param _kind Permission class.
-    /// @param _target Token or hook address.
-    /// @return Permission marker (one for an intermediate) or pinned hook runtime hash; zero means disabled.
-    function routingPermission(RoutedConversion.Permission _kind, address _target) external view returns (bytes32) {
-        if (_kind == RoutedConversion.Permission.Intermediate) {
-            return _routing.intermediateIndexes[_target] != 0 ? bytes32(uint256(1)) : bytes32(0);
-        }
-        if (_kind == RoutedConversion.Permission.Reserved) return bytes32(0);
-        return _routing.hooks[_target];
+    /// @param _target Intermediate token address.
+    /// @return One for an approved intermediate token; zero otherwise.
+    function routingPermission(RoutedConversion.Permission, address _target) external view returns (bytes32) {
+        return _routing.intermediateIndexes[_target] != 0 ? bytes32(uint256(1)) : bytes32(0);
     }
 
     /// @notice Attempts one route and, after atomic rollback on failure, an optional independent Uniswap fallback.
@@ -482,10 +476,13 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         }
         AssetConversion.Request memory request =
             AssetConversion.Request(contribution.asset, usdc, _plan.amountIn, _plan.deadline);
+        if (
+            (_plan.primary.backend != RoutedConversion.Backend.OneInch
+                    && _plan.primary.backend != RoutedConversion.Backend.UniswapV3)
+                || (_plan.fallbackRoute.backend != RoutedConversion.Backend.None
+                    && _plan.fallbackRoute.backend != RoutedConversion.Backend.UniswapV3)
+        ) revert RoutedConversion.UnsupportedBackend();
         uint256 minimum = RoutedConversion.minimumOutput(_routing, request, safeguards, _plan.minimumUSDC);
-        if (_plan.fallbackRoute.backend == RoutedConversion.Backend.OneInch) {
-            revert RoutedConversion.UnsupportedBackend();
-        }
         RoutedConversion.validate(_routing, _plan.primary, contribution.asset, usdc, _plan.amountIn, minimum);
         bool hasFallback = _plan.fallbackRoute.backend != RoutedConversion.Backend.None;
         if (hasFallback) {
