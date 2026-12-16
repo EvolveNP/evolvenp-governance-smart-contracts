@@ -21,6 +21,10 @@ contract ConversionPool {
         token1 = a < b ? b : a;
     }
 
+    function setFee(uint24 value) external {
+        fee = value;
+    }
+
     function setSpot(int24 tick) external {
         spotTick = tick;
     }
@@ -63,6 +67,7 @@ contract ConversionFactory {
     mapping(bytes32 => address) internal pools;
 
     function setPool(address a, address b, uint24 fee, address pool) external {
+        if (pool != address(0)) ConversionPool(pool).setFee(fee);
         pools[_key(a, b, fee)] = pool;
     }
 

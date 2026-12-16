@@ -162,7 +162,6 @@ type Operation @entity(immutable: true) {
   version: BigInt
   backend: Int
   usedFallback: Boolean
-  integrationOneInchRouter: Bytes
   integrationUniversalRouter: Bytes
   integrationV3Quoter: Bytes
   integrationV3Factory: Bytes

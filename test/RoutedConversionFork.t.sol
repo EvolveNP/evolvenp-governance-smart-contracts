@@ -2,8 +2,7 @@
 pragma solidity ^0.8.20;
 
 import {emptyIntakeQuote} from "./TreasuryInitialization.sol";
-import {IV3Router} from "../src/interfaces/IUniswapV3.sol";
-import {IOneInchRouter} from "../src/interfaces/IRouting.sol";
+import {IV3Factory} from "../src/interfaces/IUniswapV3.sol";
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -11,31 +10,6 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
-
-contract ForkAggregationExecutor {
-    using SafeERC20 for IERC20;
-    address internal constant AGGREGATOR = 0x111111125421cA6dc452d289314280a0f8842A65;
-    address internal constant V3_ROUTER = 0xE592427A0AEce92De3Edee1F18E0157C05861564;
-    address private immutable asset;
-    uint24 private immutable fee;
-    address internal constant USDC = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
-
-    constructor(address _asset, uint24 _fee) {
-        asset = _asset;
-        fee = _fee;
-    }
-
-    function execute(address) external payable returns (uint256 outputAmount) {
-        require(msg.sender == AGGREGATOR, "router only");
-        uint256 amount = IERC20(asset).balanceOf(address(this));
-        IERC20(asset).forceApprove(V3_ROUTER, amount);
-        outputAmount = IV3Router(V3_ROUTER)
-            .exactInputSingle(
-                IV3Router.ExactInputSingleParams(asset, USDC, fee, AGGREGATOR, block.timestamp, amount, 1, 0)
-            );
-        IERC20(asset).forceApprove(V3_ROUTER, 0);
-    }
-}
 
 contract RoutedConversionForkTest is Test {
     using SafeERC20 for IERC20;
@@ -55,12 +29,8 @@ contract RoutedConversionForkTest is Test {
         vm.createSelectFork(rpc, vm.envOr("MAINNET_FORK_BLOCK", uint256(26341493)));
         FoundationGrantTreasury.ConversionConfig memory config;
         config.safeguards = AssetConversion.Safeguards(1e16, 5e16, 1e17, 1800, 120, 3600, 4000000, 1);
-        config.integration = RoutedConversion.Integration(
-            0x111111125421cA6dc452d289314280a0f8842A65,
-            0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af,
-            V3_QUOTER,
-            V3_FACTORY
-        );
+        config.integration =
+            RoutedConversion.Integration(0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af, V3_QUOTER, V3_FACTORY);
         config.operators = new address[](0);
         config.permissions = new FoundationGrantTreasury.InitialRoutingPermission[](0);
         ERC1967Proxy proxy = new ERC1967Proxy(
@@ -68,6 +38,12 @@ contract RoutedConversionForkTest is Test {
             abi.encodeCall(FoundationGrantTreasury.initialize, (address(this), USDC, WETH, config))
         );
         treasury = FoundationGrantTreasury(address(proxy));
+        treasury.setRoutingPermission(
+            RoutedConversion.Permission.Pool, IV3Factory(V3_FACTORY).getPool(WETH, USDC, 500), true
+        );
+        treasury.setRoutingPermission(
+            RoutedConversion.Permission.Pool, IV3Factory(V3_FACTORY).getPool(USDT, USDC, 100), true
+        );
         treasury.setAssetAllowed(WETH, true);
         treasury.setAssetAllowed(USDT, true);
     }
@@ -237,50 +213,4 @@ contract RoutedConversionForkTest is Test {
         path.fees[0] = fee;
         return RoutedConversion.Route(RoutedConversion.Backend.UniswapV3, abi.encode(path));
     }
-
-    function testFork_RealOneInchGenericSwapWithReviewedTestExecutor() public {
-        RoutedConversion.Route memory route = _oneInch(WETH, 500, ETH_AMOUNT);
-        vm.deal(address(this), 1 ether);
-        (uint256 id,) = treasury.contributeETH{value: ETH_AMOUNT}(emptyIntakeQuote());
-        treasury.setConversionPaused(false);
-        assertTrue(treasury.attemptRoutedConversion(_plan(id, ETH_AMOUNT, route)));
-        assertEq(IERC20(WETH).allowance(address(treasury), 0x111111125421cA6dc452d289314280a0f8842A65), 0);
-        assertEq(treasury.availableUSDC(), IERC20(USDC).balanceOf(address(treasury)));
-    }
-
-    function testFork_AutomaticETH_OneInch() public {
-        _assertAutomatic(WETH, ETH_AMOUNT, _oneInch(WETH, 500, ETH_AMOUNT));
-    }
-
-    function testFork_AutomaticERC20_OneInch() public {
-        _assertAutomatic(USDT, USDT_AMOUNT, _oneInch(USDT, 100, USDT_AMOUNT));
-    }
-
-    function _oneInch(address _asset, uint24 _fee, uint256 _amount) private returns (RoutedConversion.Route memory) {
-        ForkAggregationExecutor executor = new ForkAggregationExecutor(_asset, _fee);
-        (uint256 quotedOut,,,) =
-            IQuoteSingle(V3_QUOTER).quoteExactInputSingle(IQuoteSingle.Params(_asset, USDC, _amount, _fee, 0));
-        bytes memory data = abi.encodeCall(
-            IOneInchRouter.swap,
-            (
-                address(executor),
-                IOneInchRouter.SwapDescription(
-                    _asset, USDC, address(executor), address(treasury), _amount, quotedOut * 99 / 100, 0
-                ),
-                bytes("")
-            )
-        );
-        return RoutedConversion.Route(RoutedConversion.Backend.OneInch, data);
-    }
-}
-
-interface IQuoteSingle {
-    struct Params {
-        address input;
-        address output;
-        uint256 amount;
-        uint24 fee;
-        uint160 limit;
-    }
-    function quoteExactInputSingle(Params calldata) external returns (uint256, uint160, uint32, uint256);
 }

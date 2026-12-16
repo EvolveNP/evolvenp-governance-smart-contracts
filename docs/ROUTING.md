@@ -1,18 +1,18 @@
-# Routed conversion with 1inch and Uniswap V3 fallback
+# Uniswap V3 routing
 
-The current implementation supports full-fill 1inch Classic Swap and direct Uniswap V3 conversions into USDC. The planner prefers 1inch and uses V3 for an eligible fallback or standalone execution when aggregation is unavailable. Contributions, accounting, operators, signed intake quotes, ticket payments, independent TWAP safeguards, partial settlement, and failure cooldowns use the treasury proxy.
+The treasury converts contributions into USDC through a typed V3 path and an optional alternative V3 path. Both share the exact input amount and minimum output.
 
-`RoutedConversion` is a statically linked execution library. It validates typed token/fee paths, checks code-pinned endpoints and pool liquidity, obtains a QuoterV2 quote, and constructs the Universal Router V3 command. `PriceReference` independently discovers eligible V3 TWAP pools. A plan can contain a primary 1inch route or V3 path and one alternative V3 path with the same input portion and minimum-output protections.
+The linked `RoutedConversion` library resolves every token pair and fee through the configured factory. It checks permission and active liquidity before quoting or transferring input to the Universal Router. `PriceReference` independently filters factory results through the same pool permissions before reading prices or observations.
 
-The route ABI has backend IDs `None = 0`, `OneInch = 1`, and `UniswapV3 = 2`. The two active backends are eligible primary routes; only V3 is eligible as fallback. ID 0 disables fallback.
+Use backend 2 for V3 and 0 to disable fallback. Backend 1 is reserved and rejected.
 
-## Future protocol support and compatibility
+## Pool permissions and compatibility
 
-Future protocols can add validation and execution branches in a reviewed version of the routing library. Deploy that library and a storage-compatible treasury implementation linked to it, then have the Foundation Safe authorize the UUPS upgrade. New protocols must preserve the independent price floor, bounded execution, exact-input consumption, measured output accounting, and atomic failure rollback. Add new backend IDs at the end of the enum and version any new payload format. Keep existing inline `Integration` and `Policy` sizes fixed; growing them would shift later treasury storage. Store additional protocol configuration in new appended treasury fields or a separate ERC-7201 namespace. The current release exposes no arbitrary router/executor registration mechanism.
+While paused, the Foundation Safe calls `setRoutingPermission(1, pool, true)` for each reviewed pool address. The contract reads token0, token1 and fee and verifies the exact factory registration. Approval covers both directions of this pair at that fee. Other fee tiers require separate approvals. Revoke with `false`. Check `routingPermission(1, pool)` for the current factory. Changing factories selects a separate permission set. Returning to a previous factory restores its permissions.
 
-This is a fresh-deployment layout. `Integration` contains `(oneInchRouter, universalRouter, v3Quoter, v3Factory)` and `Path` contains `(tokens, fees)`. Permission class 0 controls approved intermediate tokens. All endpoints are validated and code-pinned. This layout, its event tuples, and backend numbering are incompatible with earlier proxy deployments; deploy a new proxy rather than upgrading an existing one. Rebuild clients and reindex the subgraph for the new proxy.
+The integration tuple is `(universalRouter, v3Quoter, v3Factory)`. Update clients and subgraph event bindings. The previous four-address layout’s first slot now anchors a mapping. Its stored address is ignored and subsequent storage slots retain their offsets. Verify the exact deployed layout before any upgrade.
 
-For a proxy currently running the V3-only implementation, deploy the restored routing library and a compatible treasury implementation, then have the Foundation Safe approve the UUPS upgrade. While paused, configure `oneInchRouter` together with the three V3 endpoints and resume conversions after verification. The planner additionally needs `ONE_INCH_API_KEY` and a nonempty `oneInchProtocols` list to obtain aggregation quotes.
+Pause before upgrading. Register and verify both execution and reference pools before resuming. Empty permissions leave conversions unable to settle. No approved reference means retries revert before execution. An unapproved execution hop fails that candidate and permits an independently approved fallback.
 
 ## Deployment and upgrades
 
@@ -28,9 +28,9 @@ cp config/deployment.example.json config/deployment.local.json
 forge build --sizes
 ```
 
-Fill in the config's chain ID, deployer, Foundation Safe, token addresses, and the 1inch and V3 endpoints (`oneInchRouter`, `universalRouter`, `v3Quoter`, and `v3Factory`). Replace every zero-address placeholder. Integer settings are decimal strings. Percentage fractions use `1e18 = 100%`; the sample's 1% slippage and 2% impact/deviation values are illustrative settings requiring deployment-specific review. The sample time windows, retry delay, gas budget, and liquidity threshold also require review. Use verified USDC/WETH endpoints for the selected network.
+Fill in the config's chain ID, deployer, Foundation Safe, token addresses, and the V3 endpoints (`universalRouter`, `v3Quoter`, and `v3Factory`). Replace every zero-address placeholder. Integer settings are decimal strings. Percentage fractions use `1e18 = 100%`; the sample's 1% slippage and 2% impact/deviation values are illustrative settings requiring deployment-specific review. The sample time windows, retry delay, gas budget, and liquidity threshold also require review. Use verified USDC/WETH endpoints for the selected network.
 
-`operators` is an address array. `permissions` is an array of `{ "kind": 0, "target": "0x..." }` for approved intermediate tokens. Empty arrays are valid. Up to four distinct intermediate tokens are supported. This configuration controls initial contract settings. The planner prefers 1inch with an optional V3 fallback.
+`operators` is an address array. In `permissions`, use `{ "kind": 0, "target": "0x..." }` for each intermediate token (up to four) and `{ "kind": 1, "target": "0x..." }` for each pool. Both lists can start empty.
 
 Set `RPC_URL`, `DEPLOYER_ADDRESS`, and `DEPLOYER_ACCOUNT` in your shell. `DEPLOYER_ADDRESS` must match the config and the selected Foundry keystore account. The Foundation address must expose a valid Safe owner set and threshold. Before creating the treasury, the script checks the chain, deployed token/endpoint code, safeguard ranges, V3 factory compatibility, operators, and routing permissions. Endpoint identity and supported router ABI versions require deployment review.
 
@@ -84,9 +84,9 @@ Operator retries enter through `attemptRoutedConversion`. A standalone Uniswap s
 
 ## Safe configuration and price references
 
-The initializer installs the conversion safeguards, router/quoter/factory, operators, and intermediate-token permissions. The Foundation Safe manages these settings.
+The initializer installs the conversion safeguards, router/quoter/factory, operators, and pool and intermediate-token permissions. The Foundation Safe manages these settings.
 
-- `setRoutingIntegration` requires paused conversions. Populate `oneInchRouter`, `universalRouter`, `v3Quoter`, and `v3Factory`. Each active endpoint must contain code. QuoterV2 must report the configured V3 factory. Runtime hashes are pinned and rechecked during execution/reference discovery.
+- `setRoutingIntegration` requires paused conversions. Populate `universalRouter`, `v3Quoter`, and `v3Factory`. Each active endpoint must contain code. QuoterV2 must report the configured V3 factory. Runtime hashes are pinned and rechecked during execution/reference discovery.
 - `setRoutingPermission(0, token, allowed)` manages up to four approved intermediate tokens while paused.
 - `setConversionOperator` manages authorized retry submitters. The Foundation retains operator authority.
 - `setSafeguards` configures slippage, fee-inclusive impact shortfall, reference deviation, TWAP duration, deadline bound, retry delay, execution gas and minimum liquidity.
@@ -94,11 +94,11 @@ The initializer installs the conversion safeguards, router/quoter/factory, opera
 
 Use a reviewed Universal Router compatible with its V3 exact-input command and the configured V3 factory. Factory authenticity and the router's internal configuration require deployment review. A code hash pins runtime code; endpoints behind independently upgradeable proxies require review of their own upgrade governance.
 
-Reference discovery considers direct asset/USDC V3 pools at fee tiers 100, 500, 3000, and 10000, requiring current liquidity, sufficient observations, and harmonic-mean liquidity. It chooses the deepest eligible direct reference, favoring lower fees on ties. If necessary, it checks approved intermediate tokens in registry order for a complete two-hop reference. Locked pools, missing references, excessive spot-to-TWAP deviation, and unsuitable liquidity block conversion before execution. Reference routes and execution paths are independent.
+Reference discovery considers approved direct asset/USDC V3 pools at fee tiers 100, 500, 3000, and 10000, requiring current liquidity, sufficient observations, and harmonic-mean liquidity. It chooses the deepest eligible direct reference, favoring lower fees on ties. If necessary, it checks approved intermediate tokens in registry order for a complete two-hop reference. Locked pools, missing references, excessive spot-to-TWAP deviation, and unsuitable liquidity block conversion before execution. Reference routes and execution paths are independent.
 
 ## Planner-backed conversion at intake
 
-For 1inch-first execution with optional Uniswap V3 fallback, call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. The service prefers a valid 1inch quote and attaches a V3 fallback when its quote meets the shared minimum. If aggregation is unavailable or returns incompatible calldata, the service selects V3 directly. V3 alternatives are ranked by estimated output after gas. It signs the selected plan with the contributing account and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
+Call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. V3 alternatives are ranked by estimated output after gas. It signs the selected plan with the contributing account and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
 
 Submit the result from the donor account using `contribute(asset, amount, quote)` or `contributeETH(quote)` with the quoted ETH value and gas limit. The EIP-712 signature binds the quote to the chain, proxy, signer, donor, asset, amount, and complete route plan. The quote includes a unique salt and a deadline. The treasury enforces the same TWAP floor, route checks, and settlement checks as operator retries. Stale, invalid, and reused quotes leave accepted funds pending. If the primary swap fails, the signed plan can specify an alternative V3 path. If both fail, the normal retry delay applies. Both methods return the contribution ID and whether the quoted portion settled. USDC contributions are credited directly.
 
@@ -126,19 +126,17 @@ const emptyQuote = {
 
 Backend data is `abi.encode(Path(tokens, fees))`. A V3 path has two to four distinct deployed token addresses, starts with the contribution asset, ends with USDC, has one uint24 fee per hop. Intermediate tokens require governance approval. Payload size is limited to 8192 bytes. ETH is wrapped into WETH before planning and execution.
 
-For 1inch, backend data is the complete generic `swap(address executor,(address srcToken,address dstToken,address srcReceiver,address dstReceiver,uint256 amount,uint256 minReturnAmount,uint256 flags),bytes)` calldata. The configured router is code-pinned. Source token, USDC output, exact input portion, source receiver equal to executor, treasury destination, zero flags, and a minimum at least equal to the common floor are enforced. Partial fills, extra ETH, Permit2, and optimized `unoswap` selectors are unsupported. Only the selected input portion is approved, approval is cleared after success, and reported spend/output must match measured settlement. Internal executor programs are opaque; protocol filters apply offchain. The example 1inch protocol filter selects Uniswap V3 liquidity only. Executor programs remain opaque onchain; the offchain filter is not an onchain guarantee about internal routing.
-
 A retry plan contains `(contributionId, amountIn, deadline, minimumUSDC, primary, fallbackRoute)`. Input portions must be positive, within the pending balance, and at most `uint128.max`. The deadline must be within `maxDeadlineDelay`. A fallback is either `None` with empty data or a typed V3 route. The planner selects distinct paths and ranks alternatives by estimated net USDC.
 
 The treasury takes the strongest applicable plan/TWAP/impact floor. Each V3 candidate also enforces its quote-derived slippage floor. Percentage settings use `1e18 = 100%`; amounts use their token's base units. Every successful candidate must consume exactly its input portion and increase treasury USDC by the measured proceeds. Existing USDC balances cannot satisfy a candidate's output floor. Router input dust causes failure.
 
-Both candidates are validated before execution. A failed 1inch self-call rolls back approval and asset changes before V3 starts. A failed primary self-call rolls back its transfers and state before the separately gas-bounded alternative starts. Primary success completes the attempt. Overall execution failure leaves funds pending and records one cooldown. Successful partial settlement leaves its remainder eligible immediately. Invalid plans or references revert before swapping and can leave no recorded cooldown. A whole-transaction revert persists no bookkeeping.
+Both candidates are validated before execution. A failed primary self-call rolls back its transfers and state before the separately gas-bounded alternative starts. Primary success completes the attempt. Overall execution failure leaves funds pending and records one cooldown. Successful partial settlement leaves its remainder eligible immediately. Invalid plans or references revert before swapping and can leave no recorded cooldown. A whole-transaction revert persists no bookkeeping.
 
-`RouteAttemptFailed` identifies a failed candidate. `RouteSettled` identifies backend 1 or 2 and whether fallback was used. `ContributionConverted` records actual input/output and remaining input. `ConversionFailed` records the next retry time. Decode these events and reconcile state when determining settlement; a successful outer receipt may contain an unsuccessful conversion attempt.
+`RouteAttemptFailed` identifies a failed candidate. `RouteSettled` identifies backend 2 and whether fallback was used. `ContributionConverted` records actual input/output and remaining input. `ConversionFailed` records the next retry time. Decode these events and reconcile state when determining settlement; a successful outer receipt may contain an unsuccessful conversion attempt.
 
 ## Quote planner and polling worker
 
-Install the pinned dependencies with `npm ci --ignore-scripts`. Copy `config/routing.example.json` into a deployment-specific config and fill in the proxy and operator addresses. Configure `MAINNET_RPC_URL`; the planner currently requires Ethereum mainnet. Set `ONE_INCH_API_KEY` for Classic Swap quotes and configure `oneInchProtocols` in the worker config. A broadcasting worker additionally uses `CONVERSION_PRIVATE_KEY` in its server environment. Intake quote signing uses the contributor signer supplied to `planIntake`.
+Install the pinned dependencies with `npm ci --ignore-scripts`. Copy `config/routing.example.json` into a deployment-specific config and fill in the proxy and operator addresses. Configure `MAINNET_RPC_URL`; the planner currently requires Ethereum mainnet. A broadcasting worker additionally uses `CONVERSION_PRIVATE_KEY` in its server environment. Intake quote signing uses the contributor signer supplied to `planIntake`.
 
 ```sh
 npm run routing:plan -- --config=config/routing.local.json --contribution=1
@@ -146,7 +144,7 @@ npm run routing:plan -- --config=config/routing.local.json --contribution=1
 
 Planning is read-only by default. `--broadcast` sends the simulated operator transaction. `--watch` runs bounded round-robin polling instead of `--contribution`. The worker persists an atomic cursor, rereads contribution state, and checks at most `batchSize` contributions per cycle. Keep one active signer worker per deployment/state file or supply external nonce coordination.
 
-Discovery considers configured V3 fee tiers and approved intermediate tokens, bounded by `maxCandidates`. Portions are capped at `uint128.max` and reduced with fresh quotes when simulation rejects a larger portion, up to `maxPortionChecks`. Gas is valued through a WETH/USDC quote. V3 quotes are obtained from the configured quoter. The service calls the authenticated 1inch Classic Swap v6.1 quote/swap endpoints server-side, validates returned calldata, and simulates the full transaction. API failures or unsupported optimized selectors leave direct V3 discovery available. Keep API credentials in the server environment.
+Discovery considers configured V3 fee tiers and approved intermediate tokens, bounded by `maxCandidates`. Portions are capped at `uint128.max` and reduced with fresh quotes when simulation rejects a larger portion, up to `maxPortionChecks`. Gas is valued through a WETH/USDC quote. V3 quotes are obtained from the configured quoter. The worker filters paths by onchain pool permissions and simulates the complete transaction before submission.
 
 The worker submits `attemptRoutedConversion` from an authorized operator and checks settlement events after confirmation. Quotes, references and fees can change before inclusion, so the contract validates again. Service hosting, signer funding, monitoring, applications, and Safe proposal collection use their own infrastructure.
 
@@ -158,4 +156,4 @@ forge test --offline --no-match-contract '.*Fork.*' -vv
 npm run test:routing
 ```
 
-Optional real-contract V3 fork tests require `MAINNET_RPC_URL` and an archive RPC supporting `MAINNET_FORK_BLOCK`. They exercise signed ETH/ERC-20 intake through 1inch and V3, plus partial conversion followed by V3 retry through the configured Universal Router. The 1inch fork cases use the deployed generic router with a test-only executor routing through real V3; commercial API route programs still require a live credential check. The test file pins its deployments and block; choose compatible reviewed endpoints for production.
+Optional real-contract V3 fork tests require `MAINNET_RPC_URL` and an archive RPC supporting `MAINNET_FORK_BLOCK`. They exercise signed ETH/ERC-20 intake through approved V3 pools and partial conversion followed by a V3 retry.

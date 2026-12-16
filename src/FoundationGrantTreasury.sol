@@ -397,8 +397,8 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit ConversionPauseUpdated(paused);
     }
 
-    /// @notice Configures reviewed 1inch and V3 endpoints while conversions are paused.
-    /// @param _integration Aggregation and V3 endpoints.
+    /// @notice Configures reviewed V3 endpoints while conversions are paused.
+    /// @param _integration V3 endpoints.
     function setRoutingIntegration(RoutedConversion.Integration calldata _integration) external onlyByFoundation {
         if (!conversionPaused) revert ConversionUnavailable();
         _setRoutingIntegration(_integration);
@@ -411,8 +411,8 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         emit RoutingIntegrationUpdated(_integration);
     }
 
-    /// @notice Changes V3 intermediate permissions while paused.
-    /// @param _kind Intermediate-token permission class.
+    /// @notice Changes V3 pool and intermediate permissions while paused.
+    /// @param _kind Pool or intermediate permission class.
     /// @param _target Address whose permission changes.
     /// @param _allowed True to grant permission; false to revoke it.
     function setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed)
@@ -424,7 +424,7 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @dev Shares permission validation and events between initialization and paused updates.
-    /// @param _target Intermediate token whose permission changes.
+    /// @param _target Pool or intermediate token whose permission changes.
     /// @param _allowed Whether to grant the permission.
     function _setRoutingPermission(RoutedConversion.Permission _kind, address _target, bool _allowed) private {
         RoutedConversion.setPermission(_routing, _kind, _target, _allowed);
@@ -438,9 +438,12 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     }
 
     /// @notice Reads routing permissions for service discovery and deployment verification.
-    /// @param _target Intermediate token address.
-    /// @return One for an approved intermediate token; zero otherwise.
-    function routingPermission(RoutedConversion.Permission, address _target) external view returns (bytes32) {
+    /// @param _target Pool or intermediate token address.
+    /// @return One for an approved pool or intermediate token; zero otherwise.
+    function routingPermission(RoutedConversion.Permission _kind, address _target) external view returns (bytes32) {
+        if (_kind == RoutedConversion.Permission.Pool) {
+            return _routing.approvedPools[_routing.integration.v3Factory][_target] ? bytes32(uint256(1)) : bytes32(0);
+        }
         return _routing.intermediateIndexes[_target] != 0 ? bytes32(uint256(1)) : bytes32(0);
     }
 
@@ -477,16 +480,15 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         AssetConversion.Request memory request =
             AssetConversion.Request(contribution.asset, usdc, _plan.amountIn, _plan.deadline);
         if (
-            (_plan.primary.backend != RoutedConversion.Backend.OneInch
-                    && _plan.primary.backend != RoutedConversion.Backend.UniswapV3)
+            _plan.primary.backend != RoutedConversion.Backend.UniswapV3
                 || (_plan.fallbackRoute.backend != RoutedConversion.Backend.None
                     && _plan.fallbackRoute.backend != RoutedConversion.Backend.UniswapV3)
         ) revert RoutedConversion.UnsupportedBackend();
         uint256 minimum = RoutedConversion.minimumOutput(_routing, request, safeguards, _plan.minimumUSDC);
-        RoutedConversion.validate(_routing, _plan.primary, contribution.asset, usdc, _plan.amountIn, minimum);
+        RoutedConversion.validate(_routing, _plan.primary, contribution.asset, usdc);
         bool hasFallback = _plan.fallbackRoute.backend != RoutedConversion.Backend.None;
         if (hasFallback) {
-            RoutedConversion.validate(_routing, _plan.fallbackRoute, contribution.asset, usdc, _plan.amountIn, minimum);
+            RoutedConversion.validate(_routing, _plan.fallbackRoute, contribution.asset, usdc);
         }
         uint256 executionGas = safeguards.executionGasLimit;
         uint256 attempts = hasFallback ? 2 : 1;

@@ -49,7 +49,7 @@ dataSources:
           handler: handleRouteAttemptFailed
         - event: RouteSettled(indexed uint256,indexed uint8,bool)
           handler: handleRouteSettled
-        - event: RoutingIntegrationUpdated((address,address,address,address))
+        - event: RoutingIntegrationUpdated((address,address,address))
           handler: handleRoutingIntegrationUpdated
         - event: RoutingPermissionUpdated(indexed uint8,indexed address,bool)
           handler: handleRoutingPermissionUpdated

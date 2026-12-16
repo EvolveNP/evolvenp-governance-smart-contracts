@@ -225,7 +225,6 @@ export function handleRouteSettled(event: RouteSettledLog): void {
 export function handleRoutingIntegrationUpdated(event: RoutingIntegrationUpdatedLog): void {
   let treasury = getTreasury(event);
   let operation = recordOperation(event, treasury, "ROUTING_INTEGRATION_UPDATED");
-  operation.integrationOneInchRouter = event.params.integration.oneInchRouter;
   operation.integrationUniversalRouter = event.params.integration.universalRouter;
   operation.integrationV3Quoter = event.params.integration.v3Quoter;
   operation.integrationV3Factory = event.params.integration.v3Factory;

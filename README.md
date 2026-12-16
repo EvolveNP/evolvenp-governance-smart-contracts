@@ -8,13 +8,13 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 - USDC contributions increase `availableUSDC` immediately. Other assets stay pending unless a supplied quote settles in the same transaction.
 - For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}(quote)`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded under the WETH asset address, and can be converted using a signed quote.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
-- Pass a signed quote for planner-selected 1inch execution with Uniswap V3 fallback. Use a zero signer to contribute without swapping. [Planner-backed intake](docs/ROUTING.md#planner-backed-conversion-at-intake)
+- Pass a signed quote for a Uniswap V3 swap with an optional alternative V3 path. Use a zero signer to contribute without swapping. [Planner-backed intake](docs/ROUTING.md#planner-backed-conversion-at-intake)
 
-Routed conversion supports full-fill 1inch Classic Swap execution, independent V3 TWAP references, and a gas-bounded Uniswap V3 fallback. A statically linked `RoutedConversion` library keeps execution separate from treasury accounting. The route format, backend IDs, and storage layout support future reviewed protocol additions through the Foundation Safe's UUPS upgrade process. See [ROUTING.md](docs/ROUTING.md) for setup and the quote planner / opt-in worker.
+Both swap execution and TWAP discovery require Foundation-approved V3 pools for every hop. See [routing setup](docs/ROUTING.md) for governance permissions and the quote planner.
 
 Onchain tickets use Safe-only `createTicket(recipient, amount, applicationHash)`, `createTickets(tickets)`, `payGrant(ticketId)`, and `cancelTicket(ticketId)`. Tickets store immutable details without reserving funds. See [TICKETS.md](docs/TICKETS.md).
 
-1inch is the planner's primary route. V3 can execute directly when aggregation is unavailable. The fresh-deployment ABI contains only aggregation and V3 fields. Production endpoints and safeguard values require deployment-specific review. See [SPEC.md](docs/SPEC.md) for the implementation plan.
+The pool allowlist starts empty unless populated at initialization. Review the network endpoints, pool addresses and safeguards before enabling conversions.
 
 Run Solidity tests with `forge test --offline -vv`. Install the pinned planner dependency using `npm ci --ignore-scripts`, then run `npm run test:routing`. Solidity production coverage is enforced at 100% for lines, statements, branches and functions.
 
@@ -84,4 +84,4 @@ $ anvil --help
 $ cast --help
 ```
 
-Routing cleanup uses a fresh-deployment storage layout and ABI. Deploy a new proxy, configure a new subgraph data source from its deployment block, and update clients; do not upgrade an existing proxy to this layout. Backend IDs are None=0, 1inch=1, Uniswap V3=2.
+Backend 2 selects Uniswap V3. Backend 0 disables fallback and ID 1 is reserved. Update clients and the subgraph for the three-address integration tuple.

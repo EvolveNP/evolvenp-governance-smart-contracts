@@ -11,12 +11,9 @@ import {
   randomBytes,
 } from "ethers";
 import {
-  BACKEND,
   SCALE,
   discoverPaths,
   packedV3,
-  oneInchRequest,
-  validateAggregationResponse,
   selectCandidates,
   buildPlan,
 } from "./planner.mjs";
@@ -66,7 +63,6 @@ export async function planContribution(id, context) {
     contribution,
     context,
     limits,
-    operator,
     async (plan, gasLimit) =>
       (await treasury.attemptRoutedConversion.staticCall(plan, {
         from: operator,
@@ -126,7 +122,6 @@ export async function planIntake(
     { id: 0n, asset, remainingInput: amount },
     context,
     limits,
-    contributor,
     async (plan, routeGas) => {
       const salt = hexlify(randomBytes(32));
       const planHash = keccak256(
@@ -154,8 +149,8 @@ export async function planIntake(
   );
 }
 
-async function findPlan(contribution, context, limits, origin, acceptPlan) {
-  const { treasury, provider, config, integration, apiKey } = context;
+async function findPlan(contribution, context, limits, acceptPlan) {
+  const { treasury, provider, config, integration } = context;
   const contractFactory =
     context.contractFactory ??
     ((target, abi) => new Contract(target, abi, provider));
@@ -178,13 +173,35 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
     if ((await treasury.routingPermission(0, token)) !== "0x" + "00".repeat(32))
       intermediates.push(token);
   }
-  const native = discoverPaths(
+  const paths = discoverPaths(
     contribution.asset,
     usdc,
     intermediates,
     config.feeTiers ?? [100, 500, 3000, 10000],
     config.maxCandidates ?? 32,
   );
+  const factory = contractFactory(integration.v3Factory, [
+    "function getPool(address,address,uint24) view returns (address)",
+  ]);
+  const native = [];
+  const approvals = new Map();
+  for (const candidate of paths) {
+    const { tokens, fees } = candidate.path;
+    let approved = true;
+    for (let i = 0; i < fees.length; i++) {
+      const key = [tokens[i], tokens[i + 1]].sort().join(":") + ":" + fees[i];
+      if (!approvals.has(key)) {
+        const pool = await factory.getPool(tokens[i], tokens[i + 1], fees[i]);
+        approvals.set(key, BigInt(await treasury.routingPermission(1, pool)) === 1n);
+      }
+      if (!approvals.get(key)) {
+        approved = false;
+        break;
+      }
+    }
+    if (approved) native.push(candidate);
+  }
+  if (!native.length) return null;
   let amount =
     contribution.remainingInput < 1n << 128n
       ? contribution.remainingInput
@@ -202,34 +219,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
         /* unavailable pool */
       }
     }
-    if (
-      apiKey &&
-      Array.isArray(config.oneInchProtocols) &&
-      config.oneInchProtocols.length
-    ) {
-      try {
-        const quote = await oneInchRequest(
-          "quote",
-          {
-            src: contribution.asset,
-            dst: usdc,
-            amount,
-            protocols: config.oneInchProtocols.join(","),
-            includeGas: true,
-          },
-          apiKey,
-          context.fetcher,
-        );
-        candidates.push({
-          backend: BACKEND.ONE_INCH,
-          data: "1inch",
-          expectedOut: BigInt(quote.dstAmount),
-          estimatedGas: BigInt(quote.gas ?? 350000) + 180000n,
-        });
-      } catch {
-        /* independent native discovery remains available */
-      }
-    }
     while (candidates.length) {
       let selected;
       try {
@@ -241,45 +230,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
         );
       } catch {
         break;
-      }
-      let aggregationRoute;
-      if (selected.primary.backend === BACKEND.ONE_INCH) {
-        try {
-          const response = await oneInchRequest(
-            "swap",
-            {
-              src: contribution.asset,
-              dst: usdc,
-              amount,
-              from: context.address,
-              origin,
-              receiver: context.address,
-              minReturn: selected.minimum,
-              protocols: config.oneInchProtocols.join(","),
-              allowPartialFill: false,
-              usePermit2: false,
-              disableEstimate: true,
-            },
-            apiKey,
-            context.fetcher,
-          );
-          aggregationRoute = validateAggregationResponse(response, {
-            router: integration.oneInchRouter,
-            asset: contribution.asset,
-            usdc,
-            treasury: context.address,
-            amount,
-            minimum: selected.minimum,
-          });
-        } catch {
-          const failedIndex = candidates.findIndex(
-            (candidate) =>
-              candidate.backend === selected.primary.backend &&
-              candidate.data === selected.primary.data,
-          );
-          candidates.splice(failedIndex, 1);
-          continue;
-        }
       }
       const latest = await provider.getBlock("latest");
       const ttl = Math.min(
@@ -293,7 +243,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
         amount,
         deadline,
         selected,
-        aggregationRoute,
       );
       // Reference discovery can inspect up to 36 V3 pools before the gas-bounded swaps.
       const gasLimit =
@@ -364,7 +313,6 @@ export async function main(argumentsList = process.argv.slice(2)) {
     integration,
     operator,
     address,
-    apiKey: process.env.ONE_INCH_API_KEY,
   };
   const requested = argumentsList
     .find((argument) => argument.startsWith("--contribution="))
@@ -455,7 +403,7 @@ export async function main(argumentsList = process.argv.slice(2)) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   main().catch(() => {
     console.error(
-      "Routing stopped: check configuration, RPC/API availability, and operator funding.",
+      "Routing stopped: check configuration, RPC availability, and operator funding.",
     );
     process.exitCode = 1;
   });

@@ -728,11 +728,6 @@
         "internalType": "struct RoutedConversion.Integration",
         "components": [
           {
-            "name": "oneInchRouter",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
             "name": "universalRouter",
             "type": "address",
             "internalType": "address"
@@ -829,11 +824,6 @@
             "internalType": "struct RoutedConversion.Integration",
             "components": [
               {
-                "name": "oneInchRouter",
-                "type": "address",
-                "internalType": "address"
-              },
-              {
                 "name": "universalRouter",
                 "type": "address",
                 "internalType": "address"
@@ -928,7 +918,7 @@
     "name": "routingPermission",
     "inputs": [
       {
-        "name": "",
+        "name": "_kind",
         "type": "uint8",
         "internalType": "enum RoutedConversion.Permission"
       },
@@ -1053,11 +1043,6 @@
         "type": "tuple",
         "internalType": "struct RoutedConversion.Integration",
         "components": [
-          {
-            "name": "oneInchRouter",
-            "type": "address",
-            "internalType": "address"
-          },
           {
             "name": "universalRouter",
             "type": "address",
@@ -1478,11 +1463,6 @@
         "indexed": false,
         "internalType": "struct RoutedConversion.Integration",
         "components": [
-          {
-            "name": "oneInchRouter",
-            "type": "address",
-            "internalType": "address"
-          },
           {
             "name": "universalRouter",
             "type": "address",

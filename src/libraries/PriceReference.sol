@@ -21,6 +21,7 @@ library PriceReference {
 
     /// @notice Values an input through a direct pool or through one approved intermediate.
     /// @param _factory Configured canonical V3 factory.
+    /// @param _approved Pool permissions for the configured factory.
     /// @param _intermediates Bounded list of approved bridge tokens.
     /// @param _asset Input token.
     /// @param _usdc Settlement token.
@@ -29,21 +30,25 @@ library PriceReference {
     /// @return USDC reference value in base units.
     function quote(
         address _factory,
+        mapping(address => bool) storage _approved,
         address[] storage _intermediates,
         address _asset,
         address _usdc,
         uint256 _amount,
         AssetConversion.Safeguards memory _limits
     ) internal view returns (uint256) {
-        PoolPrice memory direct = _bestPool(_factory, _asset, _usdc, _limits.twapWindow, _limits.minLiquidity);
+        PoolPrice memory direct =
+            _bestPool(_factory, _approved, _asset, _usdc, _limits.twapWindow, _limits.minLiquidity);
         if (direct.averageSqrt != 0) return _checkedQuote(direct, _amount, _asset < _usdc, _limits.maxDeviation);
 
         for (uint256 index; index < _intermediates.length; ++index) {
             address intermediate = _intermediates[index];
             if (intermediate == _asset || intermediate == _usdc || intermediate.code.length == 0) continue;
-            PoolPrice memory first = _bestPool(_factory, _asset, intermediate, _limits.twapWindow, _limits.minLiquidity);
+            PoolPrice memory first =
+                _bestPool(_factory, _approved, _asset, intermediate, _limits.twapWindow, _limits.minLiquidity);
             if (first.averageSqrt == 0) continue;
-            PoolPrice memory second = _bestPool(_factory, intermediate, _usdc, _limits.twapWindow, _limits.minLiquidity);
+            PoolPrice memory second =
+                _bestPool(_factory, _approved, intermediate, _usdc, _limits.twapWindow, _limits.minLiquidity);
             if (second.averageSqrt == 0) continue;
             uint256 intermediateOut = _checkedQuote(first, _amount, _asset < intermediate, _limits.maxDeviation);
             return _checkedQuote(second, intermediateOut, intermediate < _usdc, _limits.maxDeviation);
@@ -52,15 +57,18 @@ library PriceReference {
     }
 
     /// @dev Selects the highest harmonic liquidity for the same pair, with ties favoring the lower fee tier.
-    function _bestPool(address _factory, address _input, address _output, uint32 _window, uint128 _minLiquidity)
-        private
-        view
-        returns (PoolPrice memory best)
-    {
+    function _bestPool(
+        address _factory,
+        mapping(address => bool) storage _approved,
+        address _input,
+        address _output,
+        uint32 _window,
+        uint128 _minLiquidity
+    ) private view returns (PoolPrice memory best) {
         uint24[4] memory fees = [uint24(100), 500, 3000, 10000];
         for (uint256 index; index < fees.length; ++index) {
             address pool = IV3Factory(_factory).getPool(_input, _output, fees[index]);
-            if (pool.code.length == 0) continue;
+            if (!_approved[pool] || pool.code.length == 0) continue;
             (uint160 spotSqrt,,,,,, bool unlocked) = IV3Pool(pool).slot0();
             if (!unlocked || spotSqrt == 0) continue;
             (uint160 averageSqrt, uint256 harmonicLiquidity) = sqrtPrice(IV3Pool(pool), _window, _minLiquidity);

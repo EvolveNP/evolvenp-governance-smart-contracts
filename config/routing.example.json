@@ -10,9 +10,6 @@
   "intermediates": [
     "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
   ],
-  "oneInchProtocols": [
-    "UNISWAP_V3"
-  ],
   "maxCandidates": 32,
   "maxPortionChecks": 8,
   "gasPriceFeeTier": 500,
