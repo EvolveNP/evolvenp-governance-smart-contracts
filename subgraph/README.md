@@ -74,7 +74,7 @@ Index from the proxy deployment block. The constructor initializes the proxy ato
 
 The ABI is included at `abis/FoundationGrantTreasury.json`, so installation, code generation, compilation, and queries work independently of the parent repository. When upgrading contract behavior, update this ABI, mappings, and schema together and reindex if replay semantics change. Compare the ABI with a fresh contract artifact when changing the contracts. The current project handles upgrade events, while new implementation events or accounting changes require corresponding mapping changes.
 
-The fresh-deployment contract supports primary backend 1 (1inch) or 2 (Uniswap V3), with optional V3 fallback. The integration event contains only the 1inch router, Universal Router, V3 quoter and V3 factory. Deploy a new subgraph version for the new proxy from its deployment block; this ABI must not index the previous implementation.
+The treasury supports backend 2 (Uniswap V3) with optional V3 fallback. The integration event contains Universal Router, V3 quoter and V3 factory. Use the updated event signature when indexing this implementation.
 
 ## Entities used by the UI
 
@@ -86,7 +86,7 @@ The fresh-deployment contract supports primary backend 1 (1inch) or 2 (Uniswap V
 | `ConversionAttempt` | Per-contribution execution sequence, failed venue logs, settled backend, fallback use, input/output amounts, overall failure/cooldown |
 | `Ticket` | Recipient grants, immutable award details, pending/paid/cancelled status and creation/payment/cancellation transactions |
 | `Operator` | Latest conversion operator permission |
-| `RoutingPermission` | Latest intermediate-token permission and its kind |
+| `RoutingPermission` | Latest intermediate-token (0) or pool (1) permission and its kind |
 | `Operation` | Unified event history with an `OperationType` enum, transaction hash, block/log ordering, complete event payload and contribution/ticket/attempt relationships |
 
 Contributions have `PENDING` and `CONVERTED` states. Tickets have `PENDING`, `PAID`, and `CANCELLED` states. Derive partial conversion from positive cumulative USDC and remaining input. Derive cooldown eligibility using block time and `nextAttemptAt`. A transaction sender may be a Safe executor or relayer; use `Contribution.contributor` and `Ticket.recipient` for identity filters.

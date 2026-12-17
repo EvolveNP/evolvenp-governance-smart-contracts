@@ -1,22 +1,16 @@
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import {
-  AbiCoder,
   Contract,
   JsonRpcProvider,
   Wallet,
   getAddress,
-  hexlify,
-  keccak256,
-  randomBytes,
 } from "ethers";
 import {
   BACKEND,
   SCALE,
   discoverPaths,
   packedV3,
-  oneInchRequest,
-  validateAggregationResponse,
   selectCandidates,
   buildPlan,
 } from "./planner.mjs";
@@ -66,7 +60,6 @@ export async function planContribution(id, context) {
     contribution,
     context,
     limits,
-    operator,
     async (plan, gasLimit) =>
       (await treasury.attemptRoutedConversion.staticCall(plan, {
         from: operator,
@@ -77,32 +70,52 @@ export async function planContribution(id, context) {
   );
 }
 
-const planType =
-  "tuple(uint256 contributionId,uint256 amountIn,uint256 deadline,uint256 minimumUSDC,tuple(uint8 backend,bytes data) primary,tuple(uint8 backend,bytes data) fallbackRoute)";
-const intakeTypes = {
-  IntakeQuote: [
-    { name: "signer", type: "address" },
-    { name: "contributor", type: "address" },
-    { name: "asset", type: "address" },
-    { name: "amount", type: "uint256" },
-    { name: "planHash", type: "bytes32" },
-    { name: "salt", type: "bytes32" },
-  ],
-};
+/** Prepare a wallet transaction without signing or broadcasting it. */
+export async function prepareContribution(input, context) {
+  const { treasury } = context;
+  const contributor = getAddress(input.contributor);
+  const amount = BigInt(input.amount);
+  if (amount <= 0n) throw new Error("Contribution amount must be positive");
+  const nativeETH = input.nativeETH ?? false;
+  const asset = nativeETH ? undefined : getAddress(input.asset);
+  let routed;
+  let reason = "no-route";
+  try {
+    routed = await planIntake({ contributor, amount, asset, nativeETH }, context);
+  } catch {
+    // Routing services are optional. Deposit errors must still reach the caller.
+    reason = "planning-unavailable";
+  }
 
-/** Quotes, authorizes, and simulates a donor's proposed intake before a contribution ID exists. */
+  const plan = routed?.plan ?? {
+    contributionId: 0n,
+    amountIn: 0n,
+    deadline: 0n,
+    minimumUSDC: 0n,
+    primary: { backend: BACKEND.NONE, data: "0x" },
+    fallbackRoute: { backend: BACKEND.NONE, data: "0x" },
+  };
+  const options = { from: contributor };
+  if (nativeETH) options.value = amount;
+  if (routed) options.gasLimit = routed.gasLimit;
+  const method = nativeETH ? treasury.contributeETH : treasury.contribute;
+  const args = nativeETH ? [plan, options] : [asset, amount, plan, options];
+  // planIntake already simulated a routed call with these arguments.
+  if (!routed) await method.staticCall(...args);
+  const transaction = await method.populateTransaction(...args);
+  return { transaction, plan, mode: routed ? "swap" : "deposit", reason: routed ? null : reason };
+}
+
+/** Simulate intake from the contributor account before an ID exists. */
 export async function planIntake(
   { contributor, asset, amount, nativeETH = false },
   context,
-  signer,
 ) {
-  const { treasury, provider, address } = context;
-  const [paused, limits, usdc, network, signerAddress] = await Promise.all([
+  const { treasury } = context;
+  const [paused, limits, usdc] = await Promise.all([
     treasury.conversionPaused(),
     treasury.safeguards(),
     treasury.usdc(),
-    provider.getNetwork(),
-    signer.getAddress(),
   ]);
   contributor = getAddress(contributor);
   asset = nativeETH ? getAddress(await treasury.weth()) : getAddress(asset);
@@ -114,48 +127,26 @@ export async function planIntake(
     !(await treasury.assetAllowed(asset))
   )
     return null;
-  if (getAddress(signerAddress) !== contributor) return null;
-
-  const domain = {
-    name: "FoundationGrantTreasury",
-    version: "1",
-    chainId: network.chainId,
-    verifyingContract: address,
-  };
   return findPlan(
     { id: 0n, asset, remainingInput: amount },
     context,
     limits,
-    contributor,
     async (plan, routeGas) => {
-      const salt = hexlify(randomBytes(32));
-      const planHash = keccak256(
-        AbiCoder.defaultAbiCoder().encode([planType], [plan]),
-      );
-      const signature = await signer.signTypedData(domain, intakeTypes, {
-        signer: signerAddress,
-        contributor,
-        asset,
-        amount,
-        planHash,
-        salt,
-      });
-      const quote = { signer: signerAddress, salt, plan, signature };
       const gasLimit = routeGas + 700000n;
       const options = { from: contributor, gasLimit };
       const [, converted] = nativeETH
-        ? await treasury.contributeETH.staticCall(quote, {
+        ? await treasury.contributeETH.staticCall(plan, {
             ...options,
             value: amount,
           })
-        : await treasury.contribute.staticCall(asset, amount, quote, options);
-      return converted ? { quote, gasLimit } : null;
+        : await treasury.contribute.staticCall(asset, amount, plan, options);
+      return converted ? { plan, gasLimit } : null;
     },
   );
 }
 
-async function findPlan(contribution, context, limits, origin, acceptPlan) {
-  const { treasury, provider, config, integration, apiKey } = context;
+async function findPlan(contribution, context, limits, acceptPlan) {
+  const { treasury, provider, config, integration } = context;
   const contractFactory =
     context.contractFactory ??
     ((target, abi) => new Contract(target, abi, provider));
@@ -178,13 +169,35 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
     if ((await treasury.routingPermission(0, token)) !== "0x" + "00".repeat(32))
       intermediates.push(token);
   }
-  const native = discoverPaths(
+  const paths = discoverPaths(
     contribution.asset,
     usdc,
     intermediates,
     config.feeTiers ?? [100, 500, 3000, 10000],
     config.maxCandidates ?? 32,
   );
+  const factory = contractFactory(integration.v3Factory, [
+    "function getPool(address,address,uint24) view returns (address)",
+  ]);
+  const native = [];
+  const approvals = new Map();
+  for (const candidate of paths) {
+    const { tokens, fees } = candidate.path;
+    let approved = true;
+    for (let i = 0; i < fees.length; i++) {
+      const key = [tokens[i], tokens[i + 1]].sort().join(":") + ":" + fees[i];
+      if (!approvals.has(key)) {
+        const pool = await factory.getPool(tokens[i], tokens[i + 1], fees[i]);
+        approvals.set(key, BigInt(await treasury.routingPermission(1, pool)) === 1n);
+      }
+      if (!approvals.get(key)) {
+        approved = false;
+        break;
+      }
+    }
+    if (approved) native.push(candidate);
+  }
+  if (!native.length) return null;
   let amount =
     contribution.remainingInput < 1n << 128n
       ? contribution.remainingInput
@@ -202,34 +215,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
         /* unavailable pool */
       }
     }
-    if (
-      apiKey &&
-      Array.isArray(config.oneInchProtocols) &&
-      config.oneInchProtocols.length
-    ) {
-      try {
-        const quote = await oneInchRequest(
-          "quote",
-          {
-            src: contribution.asset,
-            dst: usdc,
-            amount,
-            protocols: config.oneInchProtocols.join(","),
-            includeGas: true,
-          },
-          apiKey,
-          context.fetcher,
-        );
-        candidates.push({
-          backend: BACKEND.ONE_INCH,
-          data: "1inch",
-          expectedOut: BigInt(quote.dstAmount),
-          estimatedGas: BigInt(quote.gas ?? 350000) + 180000n,
-        });
-      } catch {
-        /* independent native discovery remains available */
-      }
-    }
     while (candidates.length) {
       let selected;
       try {
@@ -241,45 +226,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
         );
       } catch {
         break;
-      }
-      let aggregationRoute;
-      if (selected.primary.backend === BACKEND.ONE_INCH) {
-        try {
-          const response = await oneInchRequest(
-            "swap",
-            {
-              src: contribution.asset,
-              dst: usdc,
-              amount,
-              from: context.address,
-              origin,
-              receiver: context.address,
-              minReturn: selected.minimum,
-              protocols: config.oneInchProtocols.join(","),
-              allowPartialFill: false,
-              usePermit2: false,
-              disableEstimate: true,
-            },
-            apiKey,
-            context.fetcher,
-          );
-          aggregationRoute = validateAggregationResponse(response, {
-            router: integration.oneInchRouter,
-            asset: contribution.asset,
-            usdc,
-            treasury: context.address,
-            amount,
-            minimum: selected.minimum,
-          });
-        } catch {
-          const failedIndex = candidates.findIndex(
-            (candidate) =>
-              candidate.backend === selected.primary.backend &&
-              candidate.data === selected.primary.data,
-          );
-          candidates.splice(failedIndex, 1);
-          continue;
-        }
       }
       const latest = await provider.getBlock("latest");
       const ttl = Math.min(
@@ -293,7 +239,6 @@ async function findPlan(contribution, context, limits, origin, acceptPlan) {
         amount,
         deadline,
         selected,
-        aggregationRoute,
       );
       // Reference discovery can inspect up to 36 V3 pools before the gas-bounded swaps.
       const gasLimit =
@@ -364,7 +309,6 @@ export async function main(argumentsList = process.argv.slice(2)) {
     integration,
     operator,
     address,
-    apiKey: process.env.ONE_INCH_API_KEY,
   };
   const requested = argumentsList
     .find((argument) => argument.startsWith("--contribution="))
@@ -455,7 +399,7 @@ export async function main(argumentsList = process.argv.slice(2)) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   main().catch(() => {
     console.error(
-      "Routing stopped: check configuration, RPC/API availability, and operator funding.",
+      "Routing stopped: check configuration, RPC availability, and operator funding.",
     );
     process.exitCode = 1;
   });

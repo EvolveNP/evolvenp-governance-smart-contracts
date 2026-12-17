@@ -112,7 +112,6 @@ contract DeployTreasury is Script {
             minLiquidity: readUint128(json, ".safeguards.minLiquidity")
         });
         config.conversion.integration = RoutedConversion.Integration({
-            oneInchRouter: vm.parseJsonAddress(json, ".integration.oneInchRouter"),
             universalRouter: vm.parseJsonAddress(json, ".integration.universalRouter"),
             v3Quoter: vm.parseJsonAddress(json, ".integration.v3Quoter"),
             v3Factory: vm.parseJsonAddress(json, ".integration.v3Factory")
@@ -133,8 +132,7 @@ contract DeployTreasury is Script {
         require(config.usdc != config.weth, "USDC and WETH must differ");
         AssetConversion.validateSafeguards(config.conversion.safeguards);
         RoutedConversion.Integration memory integration = config.conversion.integration;
-        address[4] memory endpoints =
-            [integration.oneInchRouter, integration.universalRouter, integration.v3Quoter, integration.v3Factory];
+        address[3] memory endpoints = [integration.universalRouter, integration.v3Quoter, integration.v3Factory];
         for (uint256 index; index < endpoints.length; ++index) {
             require(endpoints[index].code.length != 0, "Routing endpoint must contain code");
         }
@@ -153,7 +151,7 @@ contract DeployTreasury is Script {
                     "Duplicate routing permission"
                 );
             }
-            ++intermediates;
+            if (permission.kind == RoutedConversion.Permission.Intermediate) ++intermediates;
         }
         require(intermediates <= 4, "At most four intermediate tokens");
     }

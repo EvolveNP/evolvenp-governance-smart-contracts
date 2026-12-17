@@ -15,7 +15,6 @@
     "minLiquidity": "1000000"
   },
   "integration": {
-    "oneInchRouter": "0x111111125421cA6dc452d289314280a0f8842A65",
     "universalRouter": "0x7E4f6c5e954Da5c61B3423D81E2277431Ac043f3",
     "v3Quoter": "0xEd1f6473345F45b75F8179591dd5bA1888cf2FB3",
     "v3Factory": "0x0227628f3F023bb0B980b67D528571c95c6DaC1c"

@@ -18,10 +18,10 @@ contract InitializationEndpoint {
 
 function conversionConfig(address _endpoint) pure returns (FoundationGrantTreasury.ConversionConfig memory config) {
     config.safeguards = AssetConversion.Safeguards(1e16, 2e16, 5e16, 1800, 120, 3600, 1500000, 1);
-    config.integration = RoutedConversion.Integration(_endpoint, _endpoint, _endpoint, _endpoint);
+    config.integration = RoutedConversion.Integration(_endpoint, _endpoint, _endpoint);
     config.operators = new address[](0);
     config.permissions = new FoundationGrantTreasury.InitialRoutingPermission[](0);
 }
 
-/// @dev Returns the empty quote used by intake-only callers.
-function emptyIntakeQuote() pure returns (FoundationGrantTreasury.IntakeQuote memory quote) {}
+/// @dev Returns the empty plan used by intake-only callers.
+function emptyIntakePlan() pure returns (RoutedConversion.Plan memory plan) {}

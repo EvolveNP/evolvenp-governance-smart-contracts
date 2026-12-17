@@ -112,11 +112,11 @@ test('USDC and partial conversions preserve balances across repeated attempts in
   const h = harness();
   receive(h, 1, usdc, 100);
   receive(h, 2, weth, 1000);
-  h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 1 });
+  h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 2 });
   convert(h, 400, 50, 600);
   assert.equal(h.contribution(2).status, 'PENDING');
   assert.equal(h.contribution(2).nextAttemptAt.toString(), '1000');
-  h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 1 });
+  h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 2 });
   h.send('RouteAttemptFailed', { contributionId: integer(2), backend: 2 });
   h.send('ConversionFailed', { contributionId: integer(2), nextAttemptAt: integer(2000) });
   assert.equal(h.contribution(2).nextAttemptAt.toString(), '2000');
@@ -160,7 +160,7 @@ test('configuration and upgrade history retains all event payloads and current v
   const h = harness();
   h.send('Initialized', { version: integer(1) });
   h.send('Upgraded', { implementation: hex(42) });
-  const integration = Object.fromEntries(['oneInchRouter', 'universalRouter', 'v3Quoter', 'v3Factory'].map((name, i) => [name, hex(10 + i)]));
+  const integration = Object.fromEntries(['universalRouter', 'v3Quoter', 'v3Factory'].map((name, i) => [name, hex(10 + i)]));
   h.send('RoutingIntegrationUpdated', { integration });
   const safeguards = Object.fromEntries(['slippage', 'maxPriceImpact', 'maxDeviation', 'twapWindow', 'maxDeadlineDelay', 'retryDelay', 'executionGasLimit', 'minLiquidity'].map(name => [name, integer(1)]));
   h.send('SafeguardsUpdated', { safeguards });

@@ -1,5 +1,5 @@
 # Conversion
 
-The treasury converts pending assets into USDC using 1inch Classic Swap or typed Uniswap V3 paths through `attemptRoutedConversion(plan)`. The planner prefers backend ID 1 (1inch) as primary and selects ID 2 (V3) directly when aggregation is unavailable. Fallback is a V3 path or `None`. Signed intake quotes use the same policy.
+The treasury converts pending assets into USDC using typed Uniswap V3 paths. Direct intake plans and operator retries share the same pool permissions, independent TWAP floor, and measured settlement checks. The optional fallback is another V3 path.
 
-Configuration requires the 1inch router, Universal Router, V3 QuoterV2 and V3 factory. The integration contains only these four active endpoints and requires a fresh deployment. See [ROUTING.md](ROUTING.md) for encoding, deployment, safeguards, retries and extension rules.
+Review [routing configuration](ROUTING.md) before enabling conversions. Each swap hop and each reference pool must be independently approved by the Foundation Safe.

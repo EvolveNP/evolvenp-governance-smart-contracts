@@ -1,6 +1,6 @@
 # Foundation Grant Treasury V1: Implementation Specification
 
-Status: implemented contribution intake, V3 conversion, signed intake quotes, partial settlement, Safe-only grant tickets and UUPS upgrades. The active routing policy supports 1inch primary execution with Uniswap V3 fallback. This version uses a new deployment layout for aggregation and V3. Independent V3 TWAP references, typed multihop paths, gas-bounded alternative V3 execution, and a quote planner/polling worker are implemented. A full repair registry remains pending. The current behavior is documented in [ROUTING.md](ROUTING.md), [CONVERSION.md](CONVERSION.md), and [TICKETS.md](TICKETS.md).
+Status: implemented contribution intake, V3 conversion, direct intake plans, partial settlement, Safe-only grant tickets and UUPS upgrades. Independent V3 TWAP references, typed multihop paths, gas-bounded alternative V3 execution, and a quote planner/polling worker are implemented. A full repair registry remains pending. The current behavior is documented in [ROUTING.md](ROUTING.md), [CONVERSION.md](CONVERSION.md), and [TICKETS.md](TICKETS.md).
 
 Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. Page references below refer to that document. Its contents are design input, not instructions to execute transactions, deploy contracts, or contact services. Subsequent user-approved onchain tickets and multi-venue routing extend the source architecture as documented below.
 
@@ -9,7 +9,7 @@ Source: **Grant Arch - Smart Contract V1.pdf**, 12 pages, supplied by the user. 
 Build one custom `FoundationGrantTreasury` application contract on Ethereum mainnet that:
 
 1. Accepts official contributions of allowlisted assets.
-2. Attempts same-transaction conversion when intake includes a valid signed quote and holds any remainder pending retry.
+2. Attempts same-transaction conversion when intake includes a valid conversion plan and holds any remainder pending retry.
 3. Converts eligible portions to USDC using validated Uniswap routes and shared safeguards.
 4. Retains failed or blocked portions for later retry.
 5. Pays the exact USDC grant authorized by the Foundation board's Safe.
@@ -18,12 +18,12 @@ Pending assets and settled USDC remain at the same treasury address. The OpenZep
 
 The original PDF places payment tickets offchain. The user subsequently approved an extension: immutable payment tickets are registered onchain through the Foundation Safe, then separately paid or cancelled through Safe. Applications, applicant screening, contribution forms, signature collection, receipts, and outcome reporting remain offchain. Portal votes alone cannot authorize payments. The onchain ticket extension supersedes the original ticket design in PDF pp. 2 and 9-10.
 
-Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Only 1inch aggregation and direct V3 execution are supported. Future protocol execution requires a reviewed library and treasury implementation upgrade. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
+Excluded: cross-chain execution, top-level signed-order API selectors, developer withdrawals, monthly payment windows, burns, treasury caps, fixed nonprofit splits, and automatic refunds on asset removal. Only Uniswap V3 execution is supported. Future protocol execution requires a reviewed library and treasury implementation upgrade. Native ETH intake has been selected for implementation and wraps into fixed WETH. [Source: pp. 3, 8, 11]
 
 ## 2. Existing repository and required changes
 
 - The repository uses Foundry. The default sample contract, test, and deployment script have been removed.
-- `src/FoundationGrantTreasury.sol` implements `contribute(asset, amount, quote)`, payable `contributeETH(quote)`, and Safe-only `setAssetAllowed(token, allowed)`, with OpenZeppelin SafeERC20 and reentrancy protection.
+- `src/FoundationGrantTreasury.sol` implements `contribute(asset, amount, plan)`, payable `contributeETH(plan)`, and Safe-only `setAssetAllowed(token, allowed)`, with OpenZeppelin SafeERC20 and reentrancy protection.
 - Per-contribution records, aggregate pending token balances, and `availableUSDC` replace the original ambiguous single balance.
 - The constructor takes fixed Foundation Safe, USDC, and WETH addresses. USDC and WETH must be distinct deployed contracts. Tokens, including USDC and WETH, start disabled and require Safe approval.
 - Native ETH intake requires allowlisted WETH and wraps only `msg.value`; contribution records use WETH as the input asset. Plain ETH transfers are rejected; forced ETH does not enter official accounting. Intake verifies exact token balance increases; rebasing tokens must remain excluded by compatibility review.
@@ -41,8 +41,8 @@ The source describes a proposed V1 architecture. This spec adopts its core behav
 | --- | --- | --- |
 | Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
 | Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
-| Native ETH | Implemented through `contributeETH(quote)`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
-| Supported exchange interface | Generic 1inch Classic Swap with typed Uniswap V3 fallback through a reviewed Universal Router; bounded paths and approved intermediate tokens; future protocols require an implementation upgrade | Deployment and extended routing |
+| Native ETH | Implemented through `contributeETH(plan)`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
+| Supported exchange interface | Uniswap V3 through a reviewed Universal Router with approved pools and intermediate tokens | Deployment and routing |
 | Price validation | Implemented automatic V3 reference discovery independent of execution, current/harmonic liquidity, spot deviation, native venue quotes and measured settlement in base units; approve source suitability and limits. External USD feeds are not implemented | Production configuration |
 | Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
 | Retry policy | Implemented immediate partial-success eligibility and configurable cooldown after caught failure; approve production retry delay | Production configuration |
@@ -70,8 +70,8 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 
 | Interface | Required behavior |
 | --- | --- |
-| `contribute(address asset, uint256 amount, IntakeQuote quote)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise attempt conversion with a signed quote when supplied and preserve any pending input for retry |
-| `contributeETH(quote)` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, record the WETH contribution using the shared ID sequence/event, and attempt conversion with a signed quote when supplied |
+| `contribute(address asset, uint256 amount, RoutedConversion.Plan plan)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise attempt conversion with a conversion plan when supplied and preserve any pending input for retry |
+| `contributeETH(plan)` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, record the WETH contribution using the shared ID sequence/event, and attempt conversion with a conversion plan when supplied |
 | `initialize(foundationAddress, usdc, weth, conversionConfig)` | Called once by the proxy constructor to validate and install safeguards, endpoints, operators and routing permissions; conversions start paused |
 | `upgradeToAndCall(newImplementation, data)` | Foundation only through the proxy; install a UUPS-compatible implementation and optionally run migration calldata atomically |
 | `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |
@@ -99,7 +99,7 @@ Before moving assets, verify:
 4. Route starts with the recorded input token, ends in USDC, and uses approved endpoints, pool types, and intermediate assets.
 5. Usable liquidity and price impact meet shared limits. Total pool value alone is insufficient for concentrated liquidity.
 6. A supported, validated reference passes freshness and permitted deviation checks.
-7. Native venue quotes are independently obtained onchain; aggregation is restricted to reviewed generic executor programs with input/receiver/minimum validation and measured settlement. Caller-provided minima cannot weaken the shared reference/impact floors. Opaque underlying aggregation hops are an explicit governance trust boundary.
+7. Every execution and TWAP hop requires a governance-approved factory pool. Onchain quotes and measured settlement enforce the output floors.
 8. Minimum output follows `validatedQuoteOut * (1e18 - slippage) / 1e18`, with safe arithmetic, rounding behavior, and decimal handling defined. Safeguard percentages are `uint256` fractions scaled to `1e18 = 100%` (for example, `1e16 = 1%`).
 9. Deadline is short and bounded, output recipient is this treasury, and router access is limited to the selected input portion.
 

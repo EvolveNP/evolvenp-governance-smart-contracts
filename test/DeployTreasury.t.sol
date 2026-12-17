@@ -8,8 +8,8 @@ import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
 import {AssetConversion} from "../src/libraries/AssetConversion.sol";
 import {IntakeToken, IntakeWETH} from "./FoundationGrantTreasury.t.sol";
-import {ConversionFactory} from "./ConversionMocks.sol";
-import {RoutingCode, RoutingPathQuoter, RoutingUniversal, RoutingOneInch} from "./RoutedConversion.t.sol";
+import {ConversionFactory, ConversionPool} from "./ConversionMocks.sol";
+import {RoutingCode, RoutingPathQuoter, RoutingUniversal} from "./RoutedConversion.t.sol";
 
 contract DeploymentSafeMock {
     function getOwners() external pure returns (address[] memory owners) {
@@ -39,14 +39,21 @@ contract DeployTreasuryTest is Test {
         writeAddress(".usdc", usdc);
         writeAddress(".weth", weth);
         address factory = address(new ConversionFactory());
-        writeAddress(".integration.oneInchRouter", address(new RoutingOneInch()));
+        address pool = address(new ConversionPool(weth, usdc));
+        ConversionFactory(factory).setPool(weth, usdc, 500, pool);
         writeAddress(".integration.universalRouter", address(new RoutingUniversal()));
         writeAddress(".integration.v3Quoter", address(new RoutingPathQuoter(factory)));
         writeAddress(".integration.v3Factory", factory);
         vm.writeJson('["0x0000000000000000000000000000000000001234"]', configPath, ".operators");
         vm.writeJson(
             string.concat(
-                '[{"kind":0,"target":"', vm.toString(usdc), '"},{"kind":0,"target":"', vm.toString(weth), '"}]'
+                '[{"kind":0,"target":"',
+                vm.toString(usdc),
+                '"},{"kind":0,"target":"',
+                vm.toString(weth),
+                '"},{"kind":1,"target":"',
+                vm.toString(pool),
+                '"}]'
             ),
             configPath,
             ".permissions"
