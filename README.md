@@ -4,11 +4,11 @@ ERC-20 and native ETH contribution intake are implemented in `src/FoundationGran
 
 - Deploy with the Solidity Foundry script `script/DeployTreasury.s.sol`. It deploys a linked implementation and atomically initializes an ERC-1967 proxy with the Foundation Safe, fixed USDC/WETH endpoints, and conversion configuration. See [deployment instructions](docs/ROUTING.md#deployment-and-upgrades).
 - The Foundation Safe enables each supported token with `setAssetAllowed(token, true)`, including USDC.
-- Contributors approve the treasury, then call `contribute(asset, amount, quote)` in token base units. The function returns a contribution ID starting at 1 and a flag indicating whether a swap settled. It emits `ContributionReceived`.
-- USDC contributions increase `availableUSDC` immediately. Other assets stay pending unless a supplied quote settles in the same transaction.
-- For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}(quote)`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded under the WETH asset address, and can be converted using a signed quote.
+- Contributors approve the treasury, then call `contribute(asset, amount, plan)` in token base units. The function returns a contribution ID starting at 1 and a flag indicating whether a swap settled. It emits `ContributionReceived`.
+- USDC contributions increase `availableUSDC` immediately. Other assets stay pending unless a supplied plan settles in the same transaction.
+- For native ETH, enable WETH on the allowlist and call `contributeETH{value: amount}(plan)`. No ERC-20 approval is needed. ETH is wrapped into WETH, recorded under the WETH asset address, and can be converted using a conversion plan.
 - Plain ETH transfers are rejected. Forced ETH and direct token transfers are excluded from official accounting. Fee-on-transfer and rebasing tokens remain unsupported.
-- Pass a signed quote for a Uniswap V3 swap with an optional alternative V3 path. Use a zero signer to contribute without swapping. [Planner-backed intake](docs/ROUTING.md#planner-backed-conversion-at-intake)
+- Pass a conversion plan for a Uniswap V3 swap with an optional alternative V3 path. Use an empty plan to contribute without swapping. [Planner-backed intake](docs/ROUTING.md#planner-backed-conversion-at-intake)
 
 Both swap execution and TWAP discovery require Foundation-approved V3 pools for every hop. See [routing setup](docs/ROUTING.md) for governance permissions and the quote planner.
 

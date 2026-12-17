@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
-import {emptyIntakeQuote} from "./TreasuryInitialization.sol";
+import {emptyIntakePlan} from "./TreasuryInitialization.sol";
 import {Test} from "forge-std/Test.sol";
 import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {IV3Pool} from "../src/interfaces/IUniswapV3.sol";
@@ -168,7 +168,7 @@ contract RoutedConversionTest is Test {
         token.mint(donor, 10000);
         vm.startPrank(donor);
         token.approve(address(treasury), 10000);
-        treasury.contribute(address(token), 1000, emptyIntakeQuote());
+        treasury.contribute(address(token), 1000, emptyIntakePlan());
         vm.stopPrank();
         vm.prank(safe);
         treasury.setConversionPaused(false);
@@ -186,10 +186,10 @@ contract RoutedConversionTest is Test {
             FoundationGrantTreasury.InitialRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge));
     }
 
-    function test_SignedIntakeUsesV3AndPreventsReplay() public {
-        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+    function test_ReusablePlanOnlyConvertsEachNewDeposit() public {
+        RoutedConversion.Plan memory plan = _intakePlan(address(token));
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, quote);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
         assertTrue(converted);
         assertFalse(treasury.conversionOperators(donor));
         assertEq(id, 2);
@@ -197,130 +197,132 @@ contract RoutedConversionTest is Test {
         assertEq(universal.calls(), 1);
 
         vm.prank(donor);
-        (id, converted) = treasury.contribute(address(token), 1000, quote);
-        assertFalse(converted);
-        assertEq(treasury.pendingBalances(address(token)), 2000);
-        assertEq(treasury.failedAttempts(id), 0);
+        (id, converted) = treasury.contribute(address(token), 1000, plan);
+        assertTrue(converted);
+        assertEq(id, 3);
+        assertEq(treasury.availableUSDC(), 1980);
+        assertEq(treasury.pendingBalances(address(token)), 1000);
+        (,,,,, uint256 remaining,,,) = treasury.contributions(1);
+        assertEq(remaining, 1000);
     }
 
-    function test_SignedIntakeBindsDonorAndLeavesStaleQuotePending() public {
-        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(operator, address(token), 1000);
+    function test_IntakeRejectsExcessInputAndExpiredPlan() public {
+        RoutedConversion.Plan memory plan = _intakePlan(address(token));
+        plan.amountIn = 1001;
         vm.prank(donor);
-        (, bool converted) = treasury.contribute(address(token), 1000, quote);
+        (, bool converted) = treasury.contribute(address(token), 1000, plan);
         assertFalse(converted);
-
-        quote = _signedQuote(donor, address(token), 1000);
-        vm.warp(quote.plan.deadline + 1);
+        plan.amountIn = 1000;
+        vm.warp(plan.deadline + 1);
         vm.prank(donor);
-        (uint256 id, bool settled) = treasury.contribute(address(token), 1000, quote);
+        (uint256 id, bool settled) = treasury.contribute(address(token), 1000, plan);
         assertFalse(settled);
         assertEq(treasury.failedAttempts(id), 0);
         assertEq(treasury.pendingBalances(address(token)), 3000);
     }
 
-    function test_SignedETHIntakeUsesV3() public {
+    function test_ETHIntakeUsesV3() public {
         _installPool(address(weth), address(usdc), 3000, address(new ConversionPool(address(weth), address(usdc))));
         vm.prank(safe);
         treasury.setAssetAllowed(address(weth), true);
-        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(weth), 1000);
+        RoutedConversion.Plan memory plan = _intakePlan(address(weth));
         vm.deal(donor, 1 ether);
         vm.prank(donor);
-        (, bool converted) = treasury.contributeETH{value: 1000}(quote);
+        (, bool converted) = treasury.contributeETH{value: 1000}(plan);
         assertTrue(converted);
         assertEq(treasury.availableUSDC(), 990);
         assertEq(treasury.pendingBalances(address(weth)), 0);
     }
 
-    function test_SignedIntakeRejectsWrongSignerAndNonzeroContributionId() public {
-        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
-        quote.plan.contributionId = 1;
+    function test_IntakeRejectsExistingIdAndMalformedPath() public {
+        RoutedConversion.Plan memory plan = _intakePlan(address(token));
+        plan.contributionId = 1;
         vm.prank(donor);
-        (, bool converted) = treasury.contribute(address(token), 1000, quote);
+        (, bool converted) = treasury.contribute(address(token), 1000, plan);
         assertFalse(converted);
 
-        quote.plan.contributionId = 0;
-        (, uint256 operatorKey) = makeAddrAndKey("operator");
-        quote.signer = operator;
-        quote.signature = _signatureFor(quote, donor, address(token), 1000, operatorKey);
+        plan.contributionId = 0;
+        plan.primary.data = hex"ff";
         vm.prank(donor);
-        (, converted) = treasury.contribute(address(token), 1000, quote);
+        (, converted) = treasury.contribute(address(token), 1000, plan);
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 3000);
         vm.expectRevert(FoundationGrantTreasury.OnlySelf.selector);
-        treasury.executeIntakeQuote(1, quote);
+        treasury.executeIntakePlan(1, plan);
     }
 
-    function test_SignedIntakeWhilePausedStaysPending() public {
-        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+    function test_IntakeSwapFailurePreservesDepositAndRecordsCooldown() public {
+        RoutedConversion.Plan memory plan = _intakePlan(address(token));
+        universal.setBroken(true);
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        assertFalse(converted);
+        assertEq(treasury.failedAttempts(id), 1);
+        assertEq(treasury.failedAttempts(1), 0);
+        assertEq(treasury.pendingBalances(address(token)), 2000);
+        assertEq(token.balanceOf(address(treasury)), 2000);
+        (,,,,, uint256 remaining,, uint256 nextAttempt,) = treasury.contributions(id);
+        assertEq(remaining, 1000);
+        assertEq(nextAttempt, block.timestamp + limits.retryDelay);
+    }
+
+    function test_IntakeRevokedPrimaryUsesApprovedFallback() public {
+        RoutedConversion.Plan memory plan = alternativePlan();
+        plan.contributionId = 0;
+        _permission(factory.getPool(address(token), address(usdc), 500), false);
+        vm.expectEmit(true, true, false, true, address(treasury));
+        emit RouteSettled(2, RoutedConversion.Backend.UniswapV3, true);
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        assertTrue(converted);
+        assertEq(treasury.failedAttempts(id), 0);
+        assertEq(treasury.availableUSDC(), 990);
+        assertEq(treasury.pendingBalances(address(token)), 1000);
+    }
+
+    function test_IntakeMissingApprovedReferenceLeavesFullDepositPending() public {
+        RoutedConversion.Plan memory plan = _intakePlan(address(token));
+        _permission(address(referencePool), false);
+        vm.prank(donor);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        assertFalse(converted);
+        assertEq(treasury.failedAttempts(id), 0);
+        assertEq(treasury.pendingBalances(address(token)), 2000);
+        assertEq(token.balanceOf(address(treasury)), 2000);
+        assertEq(universal.calls(), 0);
+    }
+
+    function test_IntakeWhilePausedStaysPending() public {
+        RoutedConversion.Plan memory plan = _intakePlan(address(token));
         vm.prank(safe);
         treasury.setConversionPaused(true);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, quote);
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
 
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 2000);
         assertEq(treasury.failedAttempts(id), 0);
     }
 
-    function test_SignedIntakeWithLimitedGasPreservesContribution() public {
-        FoundationGrantTreasury.IntakeQuote memory quote = _signedQuote(donor, address(token), 1000);
+    function test_IntakeWithLimitedGasPreservesContribution() public {
+        RoutedConversion.Plan memory plan = _intakePlan(address(token));
         vm.prank(donor);
-        (, bool converted) = treasury.contribute{gas: 300_000}(address(token), 1000, quote);
+        (, bool converted) = treasury.contribute{gas: 300_000}(address(token), 1000, plan);
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 2000);
     }
 
-    function _signedQuote(address _donor, address _asset, uint256 _amount)
-        private
-        returns (FoundationGrantTreasury.IntakeQuote memory quote)
-    {
-        (, uint256 key) = makeAddrAndKey(_donor == donor ? "donor" : "operator");
-        quote.signer = _donor;
-        quote.salt = keccak256("unique quote");
-        quote.plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
-        quote.plan.contributionId = 0;
+    function _intakePlan(address asset) internal view returns (RoutedConversion.Plan memory plan) {
+        plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
+        plan.contributionId = 0;
         RoutedConversion.Path memory path = _path();
-        path.tokens[0] = _asset;
-        quote.plan.primary.data = abi.encode(path);
-        quote.signature = _signatureFor(quote, _donor, _asset, _amount, key);
+        path.tokens[0] = asset;
+        plan.primary.data = abi.encode(path);
     }
 
-    function _signatureFor(
-        FoundationGrantTreasury.IntakeQuote memory quote,
-        address _donor,
-        address _asset,
-        uint256 _amount,
-        uint256 key
-    ) private view returns (bytes memory) {
-        bytes32 domain = keccak256(
-            abi.encode(
-                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                keccak256("FoundationGrantTreasury"),
-                keccak256("1"),
-                block.chainid,
-                address(treasury)
-            )
-        );
-        bytes32 structHash = keccak256(
-            abi.encode(
-                keccak256(
-                    "IntakeQuote(address signer,address contributor,address asset,uint256 amount,bytes32 planHash,bytes32 salt)"
-                ),
-                quote.signer,
-                _donor,
-                _asset,
-                _amount,
-                keccak256(abi.encode(quote.plan)),
-                quote.salt
-            )
-        );
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, keccak256(abi.encodePacked(hex"1901", domain, structHash)));
-        return abi.encodePacked(r, s, v);
-    }
-
-    function test_EmptyQuoteRecordsContributionWithoutRouting() public {
+    function test_EmptyPlanRecordsContributionWithoutRouting() public {
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, emptyIntakeQuote());
+        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, emptyIntakePlan());
 
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 2000);
@@ -328,13 +330,13 @@ contract RoutedConversionTest is Test {
         assertEq(universal.calls(), 0);
     }
 
-    function test_EmptyETHQuoteWrapsAndRecordsWithoutRouting() public {
+    function test_EmptyETHPlanWrapsAndRecordsWithoutRouting() public {
         _installPool(address(weth), address(usdc), 500, address(new ConversionPool(address(weth), address(usdc))));
         vm.prank(safe);
         treasury.setAssetAllowed(address(weth), true);
         vm.deal(donor, 1 ether);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contributeETH{value: 1000}(emptyIntakeQuote());
+        (uint256 id, bool converted) = treasury.contributeETH{value: 1000}(emptyIntakePlan());
 
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(weth)), 1000);

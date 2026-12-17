@@ -23,5 +23,5 @@ function conversionConfig(address _endpoint) pure returns (FoundationGrantTreasu
     config.permissions = new FoundationGrantTreasury.InitialRoutingPermission[](0);
 }
 
-/// @dev Returns the empty quote used by intake-only callers.
-function emptyIntakeQuote() pure returns (FoundationGrantTreasury.IntakeQuote memory quote) {}
+/// @dev Returns the empty plan used by intake-only callers.
+function emptyIntakePlan() pure returns (RoutedConversion.Plan memory plan) {}

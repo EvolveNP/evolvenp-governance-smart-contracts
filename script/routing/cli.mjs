@@ -1,16 +1,13 @@
 import { readFile, writeFile, rename } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import {
-  AbiCoder,
   Contract,
   JsonRpcProvider,
   Wallet,
   getAddress,
-  hexlify,
-  keccak256,
-  randomBytes,
 } from "ethers";
 import {
+  BACKEND,
   SCALE,
   discoverPaths,
   packedV3,
@@ -73,32 +70,52 @@ export async function planContribution(id, context) {
   );
 }
 
-const planType =
-  "tuple(uint256 contributionId,uint256 amountIn,uint256 deadline,uint256 minimumUSDC,tuple(uint8 backend,bytes data) primary,tuple(uint8 backend,bytes data) fallbackRoute)";
-const intakeTypes = {
-  IntakeQuote: [
-    { name: "signer", type: "address" },
-    { name: "contributor", type: "address" },
-    { name: "asset", type: "address" },
-    { name: "amount", type: "uint256" },
-    { name: "planHash", type: "bytes32" },
-    { name: "salt", type: "bytes32" },
-  ],
-};
+/** Prepare a wallet transaction without signing or broadcasting it. */
+export async function prepareContribution(input, context) {
+  const { treasury } = context;
+  const contributor = getAddress(input.contributor);
+  const amount = BigInt(input.amount);
+  if (amount <= 0n) throw new Error("Contribution amount must be positive");
+  const nativeETH = input.nativeETH ?? false;
+  const asset = nativeETH ? undefined : getAddress(input.asset);
+  let routed;
+  let reason = "no-route";
+  try {
+    routed = await planIntake({ contributor, amount, asset, nativeETH }, context);
+  } catch {
+    // Routing services are optional. Deposit errors must still reach the caller.
+    reason = "planning-unavailable";
+  }
 
-/** Quotes, authorizes, and simulates a donor's proposed intake before a contribution ID exists. */
+  const plan = routed?.plan ?? {
+    contributionId: 0n,
+    amountIn: 0n,
+    deadline: 0n,
+    minimumUSDC: 0n,
+    primary: { backend: BACKEND.NONE, data: "0x" },
+    fallbackRoute: { backend: BACKEND.NONE, data: "0x" },
+  };
+  const options = { from: contributor };
+  if (nativeETH) options.value = amount;
+  if (routed) options.gasLimit = routed.gasLimit;
+  const method = nativeETH ? treasury.contributeETH : treasury.contribute;
+  const args = nativeETH ? [plan, options] : [asset, amount, plan, options];
+  // planIntake already simulated a routed call with these arguments.
+  if (!routed) await method.staticCall(...args);
+  const transaction = await method.populateTransaction(...args);
+  return { transaction, plan, mode: routed ? "swap" : "deposit", reason: routed ? null : reason };
+}
+
+/** Simulate intake from the contributor account before an ID exists. */
 export async function planIntake(
   { contributor, asset, amount, nativeETH = false },
   context,
-  signer,
 ) {
-  const { treasury, provider, address } = context;
-  const [paused, limits, usdc, network, signerAddress] = await Promise.all([
+  const { treasury } = context;
+  const [paused, limits, usdc] = await Promise.all([
     treasury.conversionPaused(),
     treasury.safeguards(),
     treasury.usdc(),
-    provider.getNetwork(),
-    signer.getAddress(),
   ]);
   contributor = getAddress(contributor);
   asset = nativeETH ? getAddress(await treasury.weth()) : getAddress(asset);
@@ -110,41 +127,20 @@ export async function planIntake(
     !(await treasury.assetAllowed(asset))
   )
     return null;
-  if (getAddress(signerAddress) !== contributor) return null;
-
-  const domain = {
-    name: "FoundationGrantTreasury",
-    version: "1",
-    chainId: network.chainId,
-    verifyingContract: address,
-  };
   return findPlan(
     { id: 0n, asset, remainingInput: amount },
     context,
     limits,
     async (plan, routeGas) => {
-      const salt = hexlify(randomBytes(32));
-      const planHash = keccak256(
-        AbiCoder.defaultAbiCoder().encode([planType], [plan]),
-      );
-      const signature = await signer.signTypedData(domain, intakeTypes, {
-        signer: signerAddress,
-        contributor,
-        asset,
-        amount,
-        planHash,
-        salt,
-      });
-      const quote = { signer: signerAddress, salt, plan, signature };
       const gasLimit = routeGas + 700000n;
       const options = { from: contributor, gasLimit };
       const [, converted] = nativeETH
-        ? await treasury.contributeETH.staticCall(quote, {
+        ? await treasury.contributeETH.staticCall(plan, {
             ...options,
             value: amount,
           })
-        : await treasury.contribute.staticCall(asset, amount, quote, options);
-      return converted ? { quote, gasLimit } : null;
+        : await treasury.contribute.staticCall(asset, amount, plan, options);
+      return converted ? { plan, gasLimit } : null;
     },
   );
 }

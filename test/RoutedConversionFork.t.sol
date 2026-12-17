@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
-import {emptyIntakeQuote} from "./TreasuryInitialization.sol";
 import {IV3Factory} from "../src/interfaces/IUniswapV3.sol";
 import {Test} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -71,7 +70,6 @@ contract RoutedConversionForkTest is Test {
         uint256 remainder = _amount - _intakePortion;
         treasury.setConversionPaused(false);
         RoutedConversion.Plan memory intakePlan = _plan(0, _intakePortion, _v3(USDT, 100));
-        FoundationGrantTreasury.IntakeQuote memory quote = _signIntake(donor, USDT, _amount, intakePlan);
         deal(USDT, donor, _amount);
         vm.prank(donor);
         IERC20(USDT).forceApprove(address(treasury), _amount);
@@ -79,7 +77,7 @@ contract RoutedConversionForkTest is Test {
         vm.expectEmit(true, true, false, true, address(treasury));
         emit RouteSettled(1, RoutedConversion.Backend.UniswapV3, false);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(USDT, _amount, quote);
+        (uint256 id, bool converted) = treasury.contribute(USDT, _amount, intakePlan);
         assertTrue(converted);
         assertEq(id, 1);
 
@@ -122,8 +120,7 @@ contract RoutedConversionForkTest is Test {
     function _assertAutomatic(address _asset, uint256 _amount, RoutedConversion.Route memory _route) private {
         address donor = makeAddr("fork donor");
         treasury.setConversionPaused(false);
-        FoundationGrantTreasury.IntakeQuote memory quote =
-            _signIntake(donor, _asset, _amount, _plan(0, _amount, _route));
+        RoutedConversion.Plan memory plan = _plan(0, _amount, _route);
         bool nativeETH = _asset == WETH;
         if (nativeETH) {
             vm.deal(donor, _amount);
@@ -137,7 +134,7 @@ contract RoutedConversionForkTest is Test {
         emit RouteSettled(1, _route.backend, false);
         vm.prank(donor);
         (uint256 id, bool converted) =
-            nativeETH ? treasury.contributeETH{value: _amount}(quote) : treasury.contribute(_asset, _amount, quote);
+            nativeETH ? treasury.contributeETH{value: _amount}(plan) : treasury.contribute(_asset, _amount, plan);
 
         assertTrue(converted, "expected settlement during intake");
         assertEq(id, 1);
@@ -153,40 +150,6 @@ contract RoutedConversionForkTest is Test {
         assertEq(amount, _amount);
         assertEq(remaining, 0);
         assertEq(settled, treasury.availableUSDC());
-    }
-
-    function _signIntake(address _donor, address _asset, uint256 _amount, RoutedConversion.Plan memory _intakePlan)
-        private
-        returns (FoundationGrantTreasury.IntakeQuote memory quote)
-    {
-        (, uint256 key) = makeAddrAndKey("fork donor");
-        quote.signer = _donor;
-        quote.salt = keccak256("fork intake");
-        quote.plan = _intakePlan;
-        bytes32 domain = keccak256(
-            abi.encode(
-                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                keccak256("FoundationGrantTreasury"),
-                keccak256("1"),
-                block.chainid,
-                address(treasury)
-            )
-        );
-        bytes32 structHash = keccak256(
-            abi.encode(
-                keccak256(
-                    "IntakeQuote(address signer,address contributor,address asset,uint256 amount,bytes32 planHash,bytes32 salt)"
-                ),
-                quote.signer,
-                _donor,
-                _asset,
-                _amount,
-                keccak256(abi.encode(quote.plan)),
-                quote.salt
-            )
-        );
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, keccak256(abi.encodePacked(hex"1901", domain, structHash)));
-        quote.signature = abi.encodePacked(r, s, v);
     }
 
     function _plan(uint256 _id, uint256 _amount, RoutedConversion.Route memory _route)

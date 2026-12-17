@@ -98,29 +98,28 @@ Reference discovery considers approved direct asset/USDC V3 pools at fee tiers 1
 
 ## Planner-backed conversion at intake
 
-Call `planIntake({ contributor, asset, amount, nativeETH }, context, signer)` from `script/routing/cli.mjs`. V3 alternatives are ranked by estimated output after gas. It signs the selected plan with the contributing account and simulates the donor transaction before returning `{ quote, gasLimit }`. ERC-20 simulation requires the donor to have the tokens and to have approved the treasury proxy. For native ETH, set `nativeETH: true` and the planner quotes WETH.
+Use `prepareContribution(input, context)` from `script/routing/cli.mjs` to prepare an unsigned wallet transaction. It returns `{ transaction, plan, mode, reason }`. Show the contributor whether the transaction attempts a swap (`swap`) or only records the deposit (`deposit`). The helper never broadcasts. The receipt determines actual settlement.
 
-Submit the result from the donor account using `contribute(asset, amount, quote)` or `contributeETH(quote)` with the quoted ETH value and gas limit. The EIP-712 signature binds the quote to the chain, proxy, signer, donor, asset, amount, and complete route plan. The quote includes a unique salt and a deadline. The treasury enforces the same TWAP floor, route checks, and settlement checks as operator retries. Stale, invalid, and reused quotes leave accepted funds pending. If the primary swap fails, the signed plan can specify an alternative V3 path. If both fail, the normal retry delay applies. Both methods return the contribution ID and whether the quoted portion settled. USDC contributions are credited directly.
+If routing is unavailable or no candidate settles in simulation, the helper simulates an empty plan and prepares the deposit using the original amount. Deposit errors such as missing allowance still propagate. A working treasury RPC connection is required. Direct USDC deposits are credited immediately. Other deposits remain pending until a successful conversion.
 
-When a quote is unavailable, pass this empty quote. The treasury records the contribution and skips the swap.
+For route-only planning, call `planIntake({ contributor, asset, amount, nativeETH }, context)` from `script/routing/cli.mjs`. It ranks approved paths by estimated output after gas and simulates the transaction from the contributor account. It returns `{ plan, gasLimit }` or `null` if no candidate settles. ERC-20 simulation requires a sufficient balance and allowance for the treasury proxy. For ETH, set `nativeETH: true` to plan a WETH conversion.
+
+Submit `contribute(asset, amount, plan)` or `contributeETH(plan)` from that account with the returned gas limit and, for ETH, the planned value. The transaction authorizes the plan directly. Clients must update both method selectors and pass the plan tuple without a signature wrapper.
+
+Set `contributionId` to zero. The treasury assigns the new deposit ID internally. A plan can be reused before its deadline only with another contribution, subject to the same input, pool, TWAP and settlement checks. A nonzero ID, expired plan or failed validation leaves the deposit pending. If all attempted swaps fail, the usual retry delay applies. Both methods return the new ID and whether a swap settled. USDC is credited directly.
+
+To skip automatic conversion, pass an empty plan.
 
 ```js
-const emptyQuote = {
-  signer: ZeroAddress,
-  salt: ZeroHash,
-  plan: {
-    contributionId: 0n,
-    amountIn: 0n,
-    deadline: 0n,
-    minimumUSDC: 0n,
-    primary: { backend: 0, data: '0x' },
-    fallbackRoute: { backend: 0, data: '0x' },
-  },
-  signature: '0x',
+const emptyPlan = {
+  contributionId: 0n,
+  amountIn: 0n,
+  deadline: 0n,
+  minimumUSDC: 0n,
+  primary: { backend: 0, data: '0x' },
+  fallbackRoute: { backend: 0, data: '0x' },
 };
 ```
-
-`ZeroAddress` and `ZeroHash` are ethers constants. Clients upgrading from the previous intake ABI must include the quote argument.
 
 ## Plan encoding and execution
 
@@ -136,7 +135,7 @@ Both candidates are validated before execution. A failed primary self-call rolls
 
 ## Quote planner and polling worker
 
-Install the pinned dependencies with `npm ci --ignore-scripts`. Copy `config/routing.example.json` into a deployment-specific config and fill in the proxy and operator addresses. Configure `MAINNET_RPC_URL`; the planner currently requires Ethereum mainnet. A broadcasting worker additionally uses `CONVERSION_PRIVATE_KEY` in its server environment. Intake quote signing uses the contributor signer supplied to `planIntake`.
+Install the pinned dependencies with `npm ci --ignore-scripts`. Copy `config/routing.example.json` into a deployment-specific config and fill in the proxy and operator addresses. Configure `MAINNET_RPC_URL`; the planner currently requires Ethereum mainnet. A broadcasting worker additionally uses `CONVERSION_PRIVATE_KEY` in its server environment.
 
 ```sh
 npm run routing:plan -- --config=config/routing.local.json --contribution=1
@@ -156,4 +155,4 @@ forge test --offline --no-match-contract '.*Fork.*' -vv
 npm run test:routing
 ```
 
-Optional real-contract V3 fork tests require `MAINNET_RPC_URL` and an archive RPC supporting `MAINNET_FORK_BLOCK`. They exercise signed ETH/ERC-20 intake through approved V3 pools and partial conversion followed by a V3 retry.
+Optional real-contract V3 fork tests require `MAINNET_RPC_URL` and an archive RPC supporting `MAINNET_FORK_BLOCK`. They exercise direct ETH/ERC-20 intake through approved V3 pools and partial conversion followed by a V3 retry.

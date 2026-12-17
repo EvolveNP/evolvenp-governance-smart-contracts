@@ -152,85 +152,63 @@
         "internalType": "uint256"
       },
       {
-        "name": "_quote",
+        "name": "_plan",
         "type": "tuple",
-        "internalType": "struct FoundationGrantTreasury.IntakeQuote",
+        "internalType": "struct RoutedConversion.Plan",
         "components": [
           {
-            "name": "signer",
-            "type": "address",
-            "internalType": "address"
+            "name": "contributionId",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
-            "name": "salt",
-            "type": "bytes32",
-            "internalType": "bytes32"
+            "name": "amountIn",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
-            "name": "plan",
+            "name": "deadline",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minimumUSDC",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "primary",
             "type": "tuple",
-            "internalType": "struct RoutedConversion.Plan",
+            "internalType": "struct RoutedConversion.Route",
             "components": [
               {
-                "name": "contributionId",
-                "type": "uint256",
-                "internalType": "uint256"
+                "name": "backend",
+                "type": "uint8",
+                "internalType": "enum RoutedConversion.Backend"
               },
               {
-                "name": "amountIn",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "deadline",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "minimumUSDC",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "primary",
-                "type": "tuple",
-                "internalType": "struct RoutedConversion.Route",
-                "components": [
-                  {
-                    "name": "backend",
-                    "type": "uint8",
-                    "internalType": "enum RoutedConversion.Backend"
-                  },
-                  {
-                    "name": "data",
-                    "type": "bytes",
-                    "internalType": "bytes"
-                  }
-                ]
-              },
-              {
-                "name": "fallbackRoute",
-                "type": "tuple",
-                "internalType": "struct RoutedConversion.Route",
-                "components": [
-                  {
-                    "name": "backend",
-                    "type": "uint8",
-                    "internalType": "enum RoutedConversion.Backend"
-                  },
-                  {
-                    "name": "data",
-                    "type": "bytes",
-                    "internalType": "bytes"
-                  }
-                ]
+                "name": "data",
+                "type": "bytes",
+                "internalType": "bytes"
               }
             ]
           },
           {
-            "name": "signature",
-            "type": "bytes",
-            "internalType": "bytes"
+            "name": "fallbackRoute",
+            "type": "tuple",
+            "internalType": "struct RoutedConversion.Route",
+            "components": [
+              {
+                "name": "backend",
+                "type": "uint8",
+                "internalType": "enum RoutedConversion.Backend"
+              },
+              {
+                "name": "data",
+                "type": "bytes",
+                "internalType": "bytes"
+              }
+            ]
           }
         ]
       }
@@ -254,85 +232,63 @@
     "name": "contributeETH",
     "inputs": [
       {
-        "name": "_quote",
+        "name": "_plan",
         "type": "tuple",
-        "internalType": "struct FoundationGrantTreasury.IntakeQuote",
+        "internalType": "struct RoutedConversion.Plan",
         "components": [
           {
-            "name": "signer",
-            "type": "address",
-            "internalType": "address"
+            "name": "contributionId",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
-            "name": "salt",
-            "type": "bytes32",
-            "internalType": "bytes32"
+            "name": "amountIn",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
-            "name": "plan",
+            "name": "deadline",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minimumUSDC",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "primary",
             "type": "tuple",
-            "internalType": "struct RoutedConversion.Plan",
+            "internalType": "struct RoutedConversion.Route",
             "components": [
               {
-                "name": "contributionId",
-                "type": "uint256",
-                "internalType": "uint256"
+                "name": "backend",
+                "type": "uint8",
+                "internalType": "enum RoutedConversion.Backend"
               },
               {
-                "name": "amountIn",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "deadline",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "minimumUSDC",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "primary",
-                "type": "tuple",
-                "internalType": "struct RoutedConversion.Route",
-                "components": [
-                  {
-                    "name": "backend",
-                    "type": "uint8",
-                    "internalType": "enum RoutedConversion.Backend"
-                  },
-                  {
-                    "name": "data",
-                    "type": "bytes",
-                    "internalType": "bytes"
-                  }
-                ]
-              },
-              {
-                "name": "fallbackRoute",
-                "type": "tuple",
-                "internalType": "struct RoutedConversion.Route",
-                "components": [
-                  {
-                    "name": "backend",
-                    "type": "uint8",
-                    "internalType": "enum RoutedConversion.Backend"
-                  },
-                  {
-                    "name": "data",
-                    "type": "bytes",
-                    "internalType": "bytes"
-                  }
-                ]
+                "name": "data",
+                "type": "bytes",
+                "internalType": "bytes"
               }
             ]
           },
           {
-            "name": "signature",
-            "type": "bytes",
-            "internalType": "bytes"
+            "name": "fallbackRoute",
+            "type": "tuple",
+            "internalType": "struct RoutedConversion.Route",
+            "components": [
+              {
+                "name": "backend",
+                "type": "uint8",
+                "internalType": "enum RoutedConversion.Backend"
+              },
+              {
+                "name": "data",
+                "type": "bytes",
+                "internalType": "bytes"
+              }
+            ]
           }
         ]
       }
@@ -522,7 +478,7 @@
   },
   {
     "type": "function",
-    "name": "executeIntakeQuote",
+    "name": "executeIntakePlan",
     "inputs": [
       {
         "name": "_contributionId",
@@ -530,85 +486,63 @@
         "internalType": "uint256"
       },
       {
-        "name": "_quote",
+        "name": "_plan",
         "type": "tuple",
-        "internalType": "struct FoundationGrantTreasury.IntakeQuote",
+        "internalType": "struct RoutedConversion.Plan",
         "components": [
           {
-            "name": "signer",
-            "type": "address",
-            "internalType": "address"
+            "name": "contributionId",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
-            "name": "salt",
-            "type": "bytes32",
-            "internalType": "bytes32"
+            "name": "amountIn",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
-            "name": "plan",
+            "name": "deadline",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minimumUSDC",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "primary",
             "type": "tuple",
-            "internalType": "struct RoutedConversion.Plan",
+            "internalType": "struct RoutedConversion.Route",
             "components": [
               {
-                "name": "contributionId",
-                "type": "uint256",
-                "internalType": "uint256"
+                "name": "backend",
+                "type": "uint8",
+                "internalType": "enum RoutedConversion.Backend"
               },
               {
-                "name": "amountIn",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "deadline",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "minimumUSDC",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "primary",
-                "type": "tuple",
-                "internalType": "struct RoutedConversion.Route",
-                "components": [
-                  {
-                    "name": "backend",
-                    "type": "uint8",
-                    "internalType": "enum RoutedConversion.Backend"
-                  },
-                  {
-                    "name": "data",
-                    "type": "bytes",
-                    "internalType": "bytes"
-                  }
-                ]
-              },
-              {
-                "name": "fallbackRoute",
-                "type": "tuple",
-                "internalType": "struct RoutedConversion.Route",
-                "components": [
-                  {
-                    "name": "backend",
-                    "type": "uint8",
-                    "internalType": "enum RoutedConversion.Backend"
-                  },
-                  {
-                    "name": "data",
-                    "type": "bytes",
-                    "internalType": "bytes"
-                  }
-                ]
+                "name": "data",
+                "type": "bytes",
+                "internalType": "bytes"
               }
             ]
           },
           {
-            "name": "signature",
-            "type": "bytes",
-            "internalType": "bytes"
+            "name": "fallbackRoute",
+            "type": "tuple",
+            "internalType": "struct RoutedConversion.Route",
+            "components": [
+              {
+                "name": "backend",
+                "type": "uint8",
+                "internalType": "enum RoutedConversion.Backend"
+              },
+              {
+                "name": "data",
+                "type": "bytes",
+                "internalType": "bytes"
+              }
+            ]
           }
         ]
       }
