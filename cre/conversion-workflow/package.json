@@ -1,0 +1,20 @@
+{
+  "name": "treasury-conversion-cre",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test tests",
+    "typecheck": "tsc --noEmit",
+    "simulate": "bun test tests/workflow.test.ts",
+    "build": "cre-compile main.ts workflow.wasm"
+  },
+  "dependencies": {
+    "@chainlink/cre-sdk": "1.21.1",
+    "viem": "2.56.7",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.3",
+    "typescript": "5.9.3"
+  }
+}
