@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
 
-import {ConversionPool} from "../../../test/ConversionMocks.sol";
-import {IntakeToken} from "../../../test/FoundationGrantTreasury.t.sol";
-import {emptyIntakePlan} from "../../../test/TreasuryInitialization.sol";
+import {ConversionPool} from "./ConversionMocks.sol";
+import {IntakeToken} from "./FoundationGrantTreasury.t.sol";
+import {emptyIntakePlan} from "./TreasuryInitialization.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {TreasuryCREReceiver} from "../TreasuryCREReceiver.sol";
-import {RoutedConversionTest, RoutingCode} from "../../../test/RoutedConversion.t.sol";
-import {RoutedConversion} from "../../../src/libraries/RoutedConversion.sol";
-import {FoundationGrantTreasury} from "../../../src/FoundationGrantTreasury.sol";
+import {TreasuryCREReceiver} from "../src/TreasuryCREReceiver.sol";
+import {RoutedConversionTest, RoutingCode} from "./RoutedConversion.t.sol";
+import {RoutedConversion} from "../src/libraries/RoutedConversion.sol";
+import {FoundationGrantTreasury} from "../src/FoundationGrantTreasury.sol";
 
 contract TreasuryCREReceiverTest is RoutedConversionTest {
     TreasuryCREReceiver receiver;
@@ -20,7 +20,8 @@ contract TreasuryCREReceiverTest is RoutedConversionTest {
     function setUp() public override {
         super.setUp();
         forwarder = address(new RoutingCode());
-        receiver = new TreasuryCREReceiver(treasury, forwarder, safe, bytes32(uint256(7)));
+        receiver = new TreasuryCREReceiver(treasury, forwarder);
+        _configure(receiver);
         metadata = abi.encodePacked(bytes32(uint256(7)), bytes10("conversion"), safe);
         plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
         report = abi.encode(block.chainid, address(receiver), uint256(1000), plan);
@@ -49,7 +50,8 @@ contract TreasuryCREReceiverTest is RoutedConversionTest {
             )
         );
         address target = 0x2222222222222222222222222222222222222222;
-        vm.etch(target, address(new TreasuryCREReceiver(treasury, forwarder, safe, bytes32(uint256(7)))).code);
+        vm.etch(target, address(new TreasuryCREReceiver(treasury, forwarder)).code);
+        _configure(TreasuryCREReceiver(target));
         vm.startPrank(safe);
         treasury.setAssetAllowed(address(token), true);
         treasury.setConversionOperator(target, true);
@@ -77,8 +79,74 @@ contract TreasuryCREReceiverTest is RoutedConversionTest {
         assertEq(treasury.availableUSDC(), 495);
     }
 
+    function testCRE_RejectsInvalidConfiguration() public {
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        new TreasuryCREReceiver(FoundationGrantTreasury(address(0)), forwarder);
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        new TreasuryCREReceiver(treasury, address(0));
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        new TreasuryCREReceiver(treasury, donor);
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        new TreasuryCREReceiver(treasury, address(treasury));
+        vm.startPrank(safe);
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        receiver.setForwarder(donor);
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        receiver.setWorkflowOwner(address(0));
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        receiver.setWorkflowId(bytes32(0));
+        vm.expectRevert(TreasuryCREReceiver.InvalidConfiguration.selector);
+        receiver.setWorkflowId(bytes32(uint256(1)));
+        vm.stopPrank();
+    }
+
+    function _configure(TreasuryCREReceiver target) internal {
+        vm.startPrank(safe);
+        target.setForwarder(forwarder);
+        target.setWorkflowOwner(safe);
+        target.setWorkflowId(bytes32(uint256(7)));
+        vm.stopPrank();
+    }
+
+    function testCRE_PlaceholderDisabledAndDeployerCannotAdminister() public {
+        TreasuryCREReceiver fresh = new TreasuryCREReceiver(treasury, forwarder);
+        assertEq(fresh.workflowOwner(), address(this));
+        vm.expectRevert(TreasuryCREReceiver.OnlyFoundation.selector);
+        fresh.setForwarder(forwarder);
+        vm.expectRevert(TreasuryCREReceiver.OnlyFoundation.selector);
+        fresh.setWorkflowOwner(donor);
+        vm.expectRevert(TreasuryCREReceiver.OnlyFoundation.selector);
+        fresh.setWorkflowId(bytes32(uint256(8)));
+        assertEq(fresh.forwarder(), forwarder);
+        vm.expectRevert(TreasuryCREReceiver.UnauthorizedReport.selector);
+        vm.prank(forwarder);
+        fresh.onReport(abi.encodePacked(bytes32(uint256(1)), bytes10(0), address(this)), report);
+    }
+
+    function testCRE_RotateAllCredentials() public {
+        address next = address(new RoutingCode());
+        bytes32 id = bytes32(uint256(9));
+        vm.startPrank(safe);
+        receiver.setForwarder(next);
+        receiver.setWorkflowOwner(donor);
+        receiver.setWorkflowId(id);
+        vm.stopPrank();
+        bytes memory updated = abi.encodePacked(id, bytes10(0), donor);
+        vm.expectRevert(TreasuryCREReceiver.UnauthorizedReport.selector);
+        vm.prank(forwarder);
+        receiver.onReport(updated, report);
+        vm.startPrank(next);
+        vm.expectRevert(TreasuryCREReceiver.UnauthorizedReport.selector);
+        receiver.onReport(metadata, report);
+        receiver.onReport(updated, report);
+        vm.stopPrank();
+        _assertSettled(990);
+    }
+
     function testCRE_SettlesOnce() public {
         assertTrue(receiver.supportsInterface(receiver.onReport.selector));
+        assertTrue(receiver.supportsInterface(0x01ffc9a7));
+        assertFalse(receiver.supportsInterface(0xffffffff));
         vm.prank(forwarder);
         receiver.onReport(metadata, report);
         _assertSettled(990);

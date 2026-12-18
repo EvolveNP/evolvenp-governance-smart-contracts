@@ -11,10 +11,12 @@ export const address = (n: number) => toHex(n, { size: 20 }) as Address;
 export const localTreasury = "0x1111111111111111111111111111111111111111";
 export const receiver = "0x2222222222222222222222222222222222222222";
 export type Scenario = {
+  timestamp?: bigint;
   paused?: boolean;
   remaining?: bigint;
   blocked?: boolean;
   reject?: boolean;
+  emptyResponse?: boolean;
   reads?: number;
   unapproved?: boolean;
   readyAt?: bigint;
@@ -65,6 +67,8 @@ export function respond(data: Hex, scenario: Scenario): Hex {
         v3Quoter: address(6),
         v3Factory: address(7),
       });
+    case "getCurrentBlockTimestamp":
+      return result(scenario.timestamp ?? 1700000000n);
     case "getBasefee":
       return result(1000000000n);
     case "contributions":
@@ -96,6 +100,7 @@ export function respond(data: Hex, scenario: Scenario): Hex {
       return result([output, [], [], 100000n]);
     }
     case "attemptRoutedConversion":
+      if (scenario.emptyResponse) return "0x";
       return result(!scenario.reject && args[0].amountIn <= 500n);
   }
 }

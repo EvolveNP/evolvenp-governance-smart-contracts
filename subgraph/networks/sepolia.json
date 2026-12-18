@@ -1,7 +1,7 @@
 {
   "network": "sepolia",
   "Treasury": {
-    "address": "0x22ef16c82fdd0c8fb6a2c99b0dd9f17eb2a9fdeb",
-    "startBlock": 12244111
+    "address": "0x0214b2fc77ef0cffcf75fc94ef7aee27ebe1f529",
+    "startBlock": 12356374
   }
 }

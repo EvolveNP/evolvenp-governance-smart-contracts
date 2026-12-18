@@ -24,7 +24,9 @@ for (const port of [18080, 18545]) {
           case "eth_blockNumber":
             return "0x100";
           case "eth_call":
-            return respond(r.params[0].data ?? r.params[0].input, {});
+            return respond(r.params[0].data ?? r.params[0].input, {
+              timestamp: BigInt(Math.floor(Date.now() / 1000)),
+            });
           default:
             throw new Error("Unsupported local RPC method " + r.method);
         }

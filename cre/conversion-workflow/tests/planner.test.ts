@@ -57,3 +57,36 @@ test("rejects dust, unconfigured receivers and excessive execution budgets", () 
   assert.throws(() => configSchema.parse({ ...config, writeGas: 10000001 }));
   assert.throws(() => configSchema.parse({ ...config, portionChecks: 4 }));
 });
+
+test("subgraph validation works without the browser URL constructor", () => {
+  const original = globalThis.URL;
+  try {
+    Reflect.set(globalThis, "URL", undefined);
+    for (const subgraph of [
+      config.subgraph,
+      "https://api.studio.thegraph.com/query/45704/foundation-grant-treasury/version/latest",
+    ]) {
+      assert.equal(
+        configSchema.safeParse({ ...config, subgraph }).success,
+        true,
+      );
+    }
+    for (const subgraph of [
+      "https://",
+      "https://bad host/path",
+      "https://user@example.com",
+      "http://example.com/graphql",
+      "http://127.0.0.1:8000@example.com",
+      "https://host:65536",
+      "https://example..com",
+      "https://host\\path",
+    ]) {
+      assert.equal(
+        configSchema.safeParse({ ...config, subgraph }).success,
+        false,
+      );
+    }
+  } finally {
+    globalThis.URL = original;
+  }
+});

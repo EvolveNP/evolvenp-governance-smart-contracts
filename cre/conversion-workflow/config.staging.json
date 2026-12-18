@@ -1,8 +1,8 @@
 {
   "network": "ethereum-testnet-sepolia",
-  "treasury": "0x22ef16c82fdd0c8fb6a2c99b0dd9f17eb2a9fdeb",
-  "receiver": "0x0000000000000000000000000000000000000000",
-  "subgraph": "https://example.invalid/subgraphs/treasury",
+  "treasury": "0x0214b2fc77ef0cffcf75fc94ef7aee27ebe1f529",
+  "receiver": "0xD9B820311241D71e303632D76C7ecd0C93E22a85",
+  "subgraph": "https://api.studio.thegraph.com/query/45704/foundation-grant-treasury/version/latest",
   "fees": [
     100,
     500,
@@ -22,7 +22,8 @@
   "gasFee": 500,
   "priorityFeeWei": "1000000000",
   "portionChecks": 3,
-  "deadlineSeconds": 110,
+  "sepoliaPreflight": true,
+  "deadlineSeconds": 90,
   "batch": 10,
   "writeGas": 9000000
 }

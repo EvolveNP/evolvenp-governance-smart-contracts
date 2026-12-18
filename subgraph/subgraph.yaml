@@ -7,9 +7,9 @@ dataSources:
     name: Treasury
     network: sepolia
     source:
-      address: "0x22ef16c82fdd0c8fb6a2c99b0dd9f17eb2a9fdeb"
+      address: "0x0214b2fc77ef0cffcf75fc94ef7aee27ebe1f529"
       abi: FoundationGrantTreasury
-      startBlock: 12244111
+      startBlock: 12356374
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.9
