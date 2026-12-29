@@ -1,0 +1,21 @@
+local:
+  user-workflow:
+    workflow-name: treasury-conversion-local
+  workflow-artifacts:
+    workflow-path: ./main.ts
+    config-path: ./config.local.json
+    secrets-path: ""
+staging:
+  user-workflow:
+    workflow-name: treasury-conversion-staging
+  workflow-artifacts:
+    workflow-path: ./main.ts
+    config-path: ./config.staging.json
+    secrets-path: ""
+production:
+  user-workflow:
+    workflow-name: treasury-conversion-production
+  workflow-artifacts:
+    workflow-path: ./main.ts
+    config-path: ./config.production.json
+    secrets-path: ""

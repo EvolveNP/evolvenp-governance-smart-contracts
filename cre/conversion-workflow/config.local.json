@@ -1,0 +1,28 @@
+{
+  "network": "ethereum-testnet-sepolia",
+  "treasury": "0x1111111111111111111111111111111111111111",
+  "receiver": "0x2222222222222222222222222222222222222222",
+  "subgraph": "http://127.0.0.1:18080/graphql",
+  "fees": [
+    100,
+    500,
+    3000,
+    10000
+  ],
+  "bridgeFees": [
+    [
+      500,
+      500
+    ],
+    [
+      3000,
+      500
+    ]
+  ],
+  "gasFee": 500,
+  "priorityFeeWei": "1000000000",
+  "portionChecks": 3,
+  "deadlineSeconds": 110,
+  "batch": 10,
+  "writeGas": 9000000
+}

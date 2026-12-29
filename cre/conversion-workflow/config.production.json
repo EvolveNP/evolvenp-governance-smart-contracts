@@ -1,0 +1,28 @@
+{
+  "network": "ethereum-mainnet",
+  "treasury": "0x0000000000000000000000000000000000000000",
+  "receiver": "0x0000000000000000000000000000000000000000",
+  "subgraph": "https://example.invalid/subgraphs/treasury",
+  "fees": [
+    100,
+    500,
+    3000,
+    10000
+  ],
+  "bridgeFees": [
+    [
+      500,
+      500
+    ],
+    [
+      3000,
+      500
+    ]
+  ],
+  "gasFee": 500,
+  "priorityFeeWei": "1000000000",
+  "portionChecks": 3,
+  "deadlineSeconds": 110,
+  "batch": 10,
+  "writeGas": 9000000
+}

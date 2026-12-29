@@ -142,7 +142,7 @@ contract RoutedConversionTest is Test {
     RoutedConversion.Integration internal integration;
     AssetConversion.Safeguards internal limits;
 
-    function setUp() public {
+    function setUp() public virtual {
         vm.warp(10000);
         token = new IntakeToken(18);
         usdc = new IntakeToken(6);

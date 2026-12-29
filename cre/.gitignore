@@ -1,0 +1,7 @@
+*.wasm
+*.local.*
+.env*
+!.env.example
+*.log
+!conversion-workflow/config.local.json
+/conversion-workflow/workflow.js
