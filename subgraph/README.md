@@ -1,6 +1,6 @@
 # Foundation Grant Treasury subgraph
 
-This project indexes the treasury proxy and exposes the onchain UI data through GraphQL. All 16 events in the current treasury ABI have a handler and one immutable `Operation` containing its event type, transaction hash, metadata, and complete event payload. Mutable entities reconstruct accounting, contribution state, conversion attempts, grant tickets, and governance settings.
+This project indexes the treasury proxy and exposes the onchain UI data through GraphQL. All 22 events in the current treasury ABI have a handler and one immutable `Operation` containing its event type, transaction hash, metadata, and complete event payload. Mutable entities reconstruct accounting, contribution state, conversion attempts, grant tickets, and governance settings.
 
 ## Setup and network configuration
 
@@ -31,7 +31,7 @@ Fill in the selected network config using this shape:
 }
 ```
 
-`Treasury.address` must be the nonzero ERC-1967 treasury proxy, not its implementation. `Treasury.startBlock` must be the actual proxy creation block, including atomic initialization. `subgraphName` is the existing Graph Studio subgraph slug for that network. The checked-in address, block and slug are `null` because no confirmed mainnet or Sepolia deployment values are available in this repository. Replace them with your own confirmed values. The renderer rejects missing/zero addresses, missing/negative/non-integer blocks, mismatched networks and unresolved template fields before replacing the manifest. A start block of zero is accepted only when explicitly supplied.
+`Treasury.address` must be the nonzero ERC-1967 treasury proxy, not its implementation. `Treasury.startBlock` must be the actual proxy creation block, including atomic initialization. `subgraphName` is the existing Graph Studio subgraph slug for that network. Replace any previous deployment values before indexing a fresh proxy. Replace them with your own confirmed values. The renderer rejects missing/zero addresses, missing/negative/non-integer blocks, mismatched networks and unresolved template fields before replacing the manifest. A start block of zero is accepted only when explicitly supplied.
 
 ### Prepare, generate and build
 
@@ -57,7 +57,7 @@ npm run deploy:sepolia
 npm run deploy:mainnet
 ```
 
-Each command rebuilds for its selected network before invoking the local Graph CLI. The deployment wrapper requires a valid deployment slug and nonempty `DEPLOY_KEY`, and rejects a manifest/build for a different network. No key is stored in network files or package scripts. Follow the Graph CLI prompt for the version label. These commands publish only when you explicitly run them; this repository has no configured live endpoint.
+Each command rebuilds for its selected network before invoking the local Graph CLI. The deployment wrapper requires a valid deployment slug and nonempty `DEPLOY_KEY`, and prepares the manifest for the selected network. No key is stored in network files or package scripts. Follow the Graph CLI prompt for the version label. These commands publish only when you explicitly run them; this repository has no configured live endpoint.
 
 ### Local Graph Node
 
@@ -91,7 +91,7 @@ The treasury supports backend 2 (Uniswap V3) with optional V3 fallback. The inte
 
 Contributions have `PENDING` and `CONVERTED` states. Tickets have `PENDING`, `PAID`, and `CANCELLED` states. Derive partial conversion from positive cumulative USDC and remaining input. Derive cooldown eligibility using block time and `nextAttemptAt`. A transaction sender may be a Safe executor or relayer; use `Contribution.contributor` and `Ticket.recipient` for identity filters.
 
-Pending tickets reserve no money. `availableUSDC = totalDirectUSDC + totalConvertedUSDC - totalPaidUSDC`. `pendingTicketUSDC` is the sum of pending ticket amounts and can exceed available USDC. Asset pending balances are kept in each asset's units. Grant payment events update funding independently of conversion pause and intake allowlist status.
+Pending tickets reserve no money. `availableUSDC = totalDirectUSDC + totalConvertedUSDC - totalManagementFeeUSDC - totalPaidUSDC`. `pendingTicketUSDC` is the sum of pending ticket amounts and can exceed available USDC. Asset pending balances are kept in each asset's units. Grant payment events update funding independently of conversion pause and intake allowlist status.
 
 A conversion attempt finishes with `RouteSettled` or `ConversionFailed`. `RouteAttemptFailed` only records a failed venue within an attempt. Successful execution emits `ContributionConverted` before `RouteSettled`; amounts are recorded once and the latter event completes the attempt. Attempt IDs use a per-contribution sequence, so multiple attempts for one contribution in the same transaction remain distinct. A validation revert emits no persisted conversion event and contributes no indexed failure count. A whole-transaction revert persists no events.
 
@@ -134,7 +134,7 @@ Read actual ERC-20 balances and allowances, ETH balances, token metadata and cur
 
 ## Validation
 
-`npm run check` verifies all ABI event signatures against the shared manifest template and handler/operation-type coverage. `npm test` executes the actual mapping source with an in-memory Graph host adapter, covering partial conversion, repeated same-transaction attempts, aggregate accounting, ticket payment/cancellation, governance updates, large integers, proxy-scoped IDs, complete operation payloads and transaction hashes, and deployment validation. `npm run codegen` checks schema and ABI binding generation, and `npm run build` compiles the real AssemblyScript mappings to WebAssembly. Configuration tests also verify network switching, invalid settings, atomic generation and deployment argument validation without publishing. The host-adapter tests complement compilation; a deployed Graph Node sync is a separate integration check.
+`npm run check` runs the tests and builds the Sepolia subgraph. `npm test` executes the actual mapping source with an in-memory Graph host adapter, covering partial conversion, repeated same-transaction attempts, aggregate accounting, ticket payment/cancellation, governance updates, large integers, proxy-scoped IDs, complete operation payloads and transaction hashes, and deployment validation. `npm run codegen` checks schema and ABI binding generation, and `npm run build` compiles the real AssemblyScript mappings to WebAssembly. Configuration tests also verify network switching, invalid settings, atomic generation and deployment argument validation without publishing. The host-adapter tests complement compilation; a deployed Graph Node sync is a separate integration check.
 
 The validated toolchain pins Graph CLI 0.98.1 and graph-ts 0.38.2. Its upstream dependencies currently produce 26 npm audit advisories, including one critical archive-extraction advisory in `decompress`. These dependencies are local generation/build/deployment tooling. Dependency audit findings remain open.
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
+import {signedIntake} from "./TreasuryInitialization.sol";
 
 import {InitializationEndpoint, conversionConfig, emptyIntakePlan} from "./TreasuryInitialization.sol";
 import {Test} from "forge-std/Test.sol";
@@ -108,6 +109,24 @@ contract GrantTicketsTest is Test {
         treasury = FoundationGrantTreasury(address(proxy));
         vm.prank(address(safe));
         treasury.setAssetAllowed(address(usdc), true);
+    }
+
+    function test_FeeTransferFailureRollsBackIntakeAndNonce() public {
+        usdc.mint(donor, 1000);
+        usdc.setMode(TicketUSDC.Mode.FalseReturn);
+        vm.startPrank(donor);
+        usdc.approve(address(treasury), 1000);
+        FoundationGrantTreasury.ScreeningAuthorization memory auth = signedIntake(treasury, address(usdc), 1000);
+        vm.expectRevert();
+        treasury.contribute(address(usdc), 1000, emptyIntakePlan(), auth);
+        assertEq(usdc.balanceOf(donor), 1000);
+        assertEq(treasury.contributionCount(), 0);
+        assertFalse(treasury.usedScreeningNonces(donor, auth.nonce));
+        usdc.setMode(TicketUSDC.Mode.Normal);
+        treasury.contribute(address(usdc), 1000, emptyIntakePlan(), auth);
+        vm.stopPrank();
+        assertEq(treasury.availableUSDC(), 975);
+        assertEq(usdc.balanceOf(address(0xfee)), 25);
     }
 
     function test_CreateStoresImmutableTicketAndEvent() public {
@@ -444,10 +463,12 @@ contract GrantTicketsTest is Test {
     }
 
     function _fund(uint256 _amount) internal {
+        // Gross up the fixture to fund exactly the requested net grant balance.
+        _amount += (_amount - 1) / 39;
         usdc.mint(donor, _amount);
         vm.startPrank(donor);
         usdc.approve(address(treasury), _amount);
-        treasury.contribute(address(usdc), _amount, emptyIntakePlan());
+        treasury.contribute(address(usdc), _amount, emptyIntakePlan(), signedIntake(treasury, address(usdc), _amount));
         vm.stopPrank();
     }
 

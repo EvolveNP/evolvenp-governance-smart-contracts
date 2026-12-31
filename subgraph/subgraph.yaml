@@ -29,6 +29,18 @@ dataSources:
         - name: ERC20Metadata
           file: ./abis/ERC20Metadata.json
       eventHandlers:
+        - event: ScreeningAdminConfigured(indexed address)
+          handler: handleScreeningAdminConfigured
+        - event: ScreeningSignerUpdated(indexed address,indexed address,uint256)
+          handler: handleScreeningSignerUpdated
+        - event: ManagementFeeRecipientUpdated(indexed address,indexed address)
+          handler: handleManagementFeeRecipientUpdated
+        - event: ScreeningAuthorizationUsed(indexed uint256,indexed address,uint256,uint256)
+          handler: handleScreeningAuthorizationUsed
+        - event: ManagementFeeCollected(indexed uint256,indexed address,uint256,uint256,uint256)
+          handler: handleManagementFeeCollected
+        - event: EIP712DomainChanged()
+          handler: handleEIP712DomainChanged
         - event: AssetAllowlistUpdated(indexed address,bool)
           handler: handleAssetAllowlistUpdated
         - event: ContributionConverted(indexed uint256,indexed address,uint256,uint256,uint256)

@@ -51,11 +51,13 @@ test('worker reduces unsafe portions with fresh quotes and bounded work',async()
   assert.equal(await planContribution(1n,context),null);
 });
 
+const authorization = { nonce: 1n, deadline: 123n, signature: '0x1234' };
+
 test('intake simulates the direct ERC-20 plan from the contributor', async () => {
   const { context, contribution } = fixture();
   const contributor = address(16);
   let simulated;
-  context.treasury.contribute = { staticCall: async (asset, amount, plan, options) => {
+  context.treasury.contribute = { staticCall: async (asset, amount, plan, auth, options) => {
     assert.equal(asset, contribution.asset);
     assert.equal(amount, 1000n);
     assert.equal(options.from, contributor);
@@ -63,7 +65,7 @@ test('intake simulates the direct ERC-20 plan from the contributor', async () =>
     simulated = plan;
     return [2n, true];
   } };
-  const result = await planIntake({ contributor, asset: contribution.asset, amount: 1000n }, context);
+  const result = await planIntake({ authorization, contributor, asset: contribution.asset, amount: 1000n }, context);
   assert.deepEqual(Object.keys(result).sort(), ['gasLimit', 'plan']);
   assert.equal(result.plan, simulated);
   assert.equal(result.plan.primary.backend, BACKEND.V3);
@@ -72,9 +74,10 @@ test('intake simulates the direct ERC-20 plan from the contributor', async () =>
 
 test('native intake simulates the ETH value and skips plans that do not settle', async () => {
   const { context } = fixture();
-  const input = { contributor: address(16), amount: 1000n, nativeETH: true };
+  const input = { authorization, contributor: address(16), amount: 1000n, nativeETH: true };
   let settles = true;
-  context.treasury.contributeETH = { staticCall: async (plan, options) => {
+  context.treasury.contributeETH = { staticCall: async (plan, auth, options) => {
+    assert.equal(auth, authorization);
     assert.equal(options.from, input.contributor);
     assert.equal(options.value, input.amount);
     assert.equal(plan.contributionId, 0n);
@@ -122,11 +125,11 @@ test('preparation passes the simulated route and gas budget to the wallet', asyn
     staticCall: async (...args) => { simulated = args; return [2n, true]; },
     populateTransaction: async (...args) => {
       assert.deepEqual(args, simulated);
-      return args[3];
+      assert.equal(args[3], authorization); return args[4];
     },
   };
   const result = await prepareContribution({
-    contributor: address(16), asset: contribution.asset, amount: 1000n,
+    authorization, contributor: address(16), asset: contribution.asset, amount: 1000n,
   }, context);
   assert.equal(result.mode, 'swap');
   assert.equal(result.plan.primary.backend, BACKEND.V3);
@@ -141,11 +144,11 @@ test('quote service failure still prepares an empty ETH plan with the full value
     staticCall: async (...args) => { simulated = args; return [2n, false]; },
     populateTransaction: async (...args) => {
       assert.deepEqual(args, simulated);
-      return args[1];
+      assert.equal(args[1], authorization); return args[2];
     },
   };
   const result = await prepareContribution({
-    contributor: address(16), nativeETH: true, amount: 1000n,
+    authorization, contributor: address(16), nativeETH: true, amount: 1000n,
   }, context);
   assert.equal(result.mode, 'deposit');
   assert.equal(result.reason, 'planning-unavailable');
@@ -158,10 +161,10 @@ test('quote service failure still prepares an empty ETH plan with the full value
 test('no approved route falls back to deposit and preserves approval errors', async () => {
   const { context, contribution } = fixture();
   context.treasury.routingPermission = async () => 0n;
-  const input = { contributor: address(16), asset: contribution.asset, amount: 1000n };
+  const input = { authorization, contributor: address(16), asset: contribution.asset, amount: 1000n };
   context.treasury.contribute = {
     staticCall: async () => { throw new Error('insufficient allowance'); },
-    populateTransaction: async (asset, amount, plan, options) => ({asset, amount, plan, options}),
+    populateTransaction: async (asset, amount, plan, auth, options) => ({asset, amount, plan, options}),
   };
   await assert.rejects(prepareContribution(input, context), /insufficient allowance/);
   context.treasury.contribute.staticCall = async () => [2n, false];

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
+import {signedIntake} from "./TreasuryInitialization.sol";
 
 import {IV3Factory} from "../src/interfaces/IUniswapV3.sol";
 import {Test} from "forge-std/Test.sol";
@@ -27,6 +28,9 @@ contract RoutedConversionForkTest is Test {
         vm.skip(bytes(rpc).length == 0);
         vm.createSelectFork(rpc, vm.envOr("MAINNET_FORK_BLOCK", uint256(26341493)));
         FoundationGrantTreasury.ConversionConfig memory config;
+        config.screeningSigner = 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf;
+        config.screeningAdmin = V3_FACTORY;
+        config.managementFeeRecipient = address(0xfee);
         config.safeguards = AssetConversion.Safeguards(1e16, 5e16, 1e17, 1800, 120, 3600, 4000000, 1);
         config.integration =
             RoutedConversion.Integration(0x66a9893cC07D91D95644AEDD05D03f95e1dBA8Af, V3_QUOTER, V3_FACTORY);
@@ -77,7 +81,8 @@ contract RoutedConversionForkTest is Test {
         vm.expectEmit(true, true, false, true, address(treasury));
         emit RouteSettled(1, RoutedConversion.Backend.UniswapV3, false);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(USDT, _amount, intakePlan);
+        (uint256 id, bool converted) =
+            treasury.contribute(USDT, _amount, intakePlan, signedIntake(treasury, USDT, _amount));
         assertTrue(converted);
         assertEq(id, 1);
 
@@ -113,7 +118,7 @@ contract RoutedConversionForkTest is Test {
             treasury.contributions(_id);
         assertEq(amount, _expectedAmount);
         assertEq(remaining, _expectedRemaining);
-        assertEq(cumulative, _expectedProceeds);
+        assertEq(cumulative - cumulative / 40, _expectedProceeds);
         assertEq(uint256(status), uint256(_expectedStatus));
     }
 
@@ -133,8 +138,9 @@ contract RoutedConversionForkTest is Test {
         vm.expectEmit(true, true, false, true, address(treasury));
         emit RouteSettled(1, _route.backend, false);
         vm.prank(donor);
-        (uint256 id, bool converted) =
-            nativeETH ? treasury.contributeETH{value: _amount}(plan) : treasury.contribute(_asset, _amount, plan);
+        (uint256 id, bool converted) = nativeETH
+            ? treasury.contributeETH{value: _amount}(plan, signedIntake(treasury, address(0), _amount))
+            : treasury.contribute(_asset, _amount, plan, signedIntake(treasury, _asset, _amount));
 
         assertTrue(converted, "expected settlement during intake");
         assertEq(id, 1);
@@ -149,7 +155,7 @@ contract RoutedConversionForkTest is Test {
         assertEq(asset, _asset);
         assertEq(amount, _amount);
         assertEq(remaining, 0);
-        assertEq(settled, treasury.availableUSDC());
+        assertEq(settled - settled / 40, treasury.availableUSDC());
     }
 
     function _plan(uint256 _id, uint256 _amount, RoutedConversion.Route memory _route)

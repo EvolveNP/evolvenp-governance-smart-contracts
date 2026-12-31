@@ -1,6 +1,12 @@
 import { ERC20Metadata } from '../generated/Treasury/ERC20Metadata';
 import { BigInt } from '@graphprotocol/graph-ts';
 import {
+  ScreeningAdminConfigured as ScreeningAdminConfiguredLog,
+  ScreeningSignerUpdated as ScreeningSignerUpdatedLog,
+  ManagementFeeRecipientUpdated as ManagementFeeRecipientUpdatedLog,
+  ScreeningAuthorizationUsed as ScreeningAuthorizationUsedLog,
+  ManagementFeeCollected as ManagementFeeCollectedLog,
+  EIP712DomainChanged as EIP712DomainChangedLog,
   AssetAllowlistUpdated as AssetAllowlistUpdatedLog,
   ContributionConverted as ContributionConvertedLog,
   ContributionReceived as ContributionReceivedLog,
@@ -89,6 +95,7 @@ export function handleContributionReceived(event: ContributionReceivedLog): void
   contribution.contributionId = event.params.contributionId;
   contribution.contributor = event.params.contributor;
   contribution.asset = asset.id;
+  contribution.managementFeeUSDC = BigInt.zero();
   contribution.amount = event.params.amount;
   contribution.timestamp = event.block.timestamp;
   contribution.remainingInput = isUSDC ? BigInt.zero() : event.params.amount;
@@ -311,6 +318,74 @@ export function handleUpgraded(event: UpgradedLog): void {
   let operation = recordOperation(event, treasury, "UPGRADED");
   operation.implementation = event.params.implementation;
   treasury.implementation = event.params.implementation;
+  operation.save();
+  treasury.save();
+}
+
+export function handleScreeningAdminConfigured(event: ScreeningAdminConfiguredLog): void {
+  let treasury = getTreasury(event);
+  let operation = recordOperation(event, treasury, "SCREENING_ADMIN_CONFIGURED");
+  operation.admin = event.params.admin;
+  treasury.screeningAdmin = event.params.admin;
+  operation.save();
+  treasury.save();
+}
+
+export function handleScreeningSignerUpdated(event: ScreeningSignerUpdatedLog): void {
+  let treasury = getTreasury(event);
+  let operation = recordOperation(event, treasury, "SCREENING_SIGNER_UPDATED");
+  operation.previousSigner = event.params.previousSigner;
+  operation.newSigner = event.params.newSigner;
+  operation.version = event.params.version;
+  treasury.screeningSigner = event.params.newSigner;
+  treasury.signerVersion = event.params.version;
+  operation.save();
+  treasury.save();
+}
+
+export function handleManagementFeeRecipientUpdated(event: ManagementFeeRecipientUpdatedLog): void {
+  let treasury = getTreasury(event);
+  let operation = recordOperation(event, treasury, "MANAGEMENT_FEE_RECIPIENT_UPDATED");
+  operation.previousRecipient = event.params.previousRecipient;
+  operation.newRecipient = event.params.newRecipient;
+  treasury.managementFeeRecipient = event.params.newRecipient;
+  operation.save();
+  treasury.save();
+}
+
+export function handleScreeningAuthorizationUsed(event: ScreeningAuthorizationUsedLog): void {
+  let treasury = getTreasury(event);
+  let operation = recordOperation(event, treasury, "SCREENING_AUTHORIZATION_USED");
+  operation.contributionId = event.params.contributionId;
+  operation.contributor = event.params.contributor;
+  operation.nonce = event.params.nonce;
+  operation.version = event.params.version;
+  operation.contribution = entityId(event, event.params.contributionId.toString());
+  operation.save();
+  treasury.save();
+}
+
+export function handleManagementFeeCollected(event: ManagementFeeCollectedLog): void {
+  let treasury = getTreasury(event);
+  let operation = recordOperation(event, treasury, "MANAGEMENT_FEE_COLLECTED");
+  operation.contributionId = event.params.contributionId;
+  operation.recipient = event.params.recipient;
+  operation.grossUSDC = event.params.grossUSDC;
+  operation.feeUSDC = event.params.feeUSDC;
+  operation.netUSDC = event.params.netUSDC;
+  let c = getContribution(event, event.params.contributionId);
+  operation.contribution = c.id;
+  c.managementFeeUSDC = c.managementFeeUSDC.plus(event.params.feeUSDC);
+  c.save();
+  treasury.totalManagementFeeUSDC = treasury.totalManagementFeeUSDC.plus(event.params.feeUSDC);
+  treasury.availableUSDC = treasury.availableUSDC.minus(event.params.feeUSDC);
+  operation.save();
+  treasury.save();
+}
+
+export function handleEIP712DomainChanged(event: EIP712DomainChangedLog): void {
+  let treasury = getTreasury(event);
+  let operation = recordOperation(event, treasury, "EIP712_DOMAIN_CHANGED");
   operation.save();
   treasury.save();
 }

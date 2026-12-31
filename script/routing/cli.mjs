@@ -76,12 +76,14 @@ export async function prepareContribution(input, context) {
   const contributor = getAddress(input.contributor);
   const amount = BigInt(input.amount);
   if (amount <= 0n) throw new Error("Contribution amount must be positive");
+  const { authorization } = input;
+  if (!authorization) throw new Error("Screening authorization required");
   const nativeETH = input.nativeETH ?? false;
   const asset = nativeETH ? undefined : getAddress(input.asset);
   let routed;
   let reason = "no-route";
   try {
-    routed = await planIntake({ contributor, amount, asset, nativeETH }, context);
+    routed = await planIntake({ contributor, amount, asset, nativeETH, authorization }, context);
   } catch {
     // Routing services are optional. Deposit errors must still reach the caller.
     reason = "planning-unavailable";
@@ -99,7 +101,7 @@ export async function prepareContribution(input, context) {
   if (nativeETH) options.value = amount;
   if (routed) options.gasLimit = routed.gasLimit;
   const method = nativeETH ? treasury.contributeETH : treasury.contribute;
-  const args = nativeETH ? [plan, options] : [asset, amount, plan, options];
+  const args = nativeETH ? [plan, authorization, options] : [asset, amount, plan, authorization, options];
   // planIntake already simulated a routed call with these arguments.
   if (!routed) await method.staticCall(...args);
   const transaction = await method.populateTransaction(...args);
@@ -108,7 +110,7 @@ export async function prepareContribution(input, context) {
 
 /** Simulate intake from the contributor account before an ID exists. */
 export async function planIntake(
-  { contributor, asset, amount, nativeETH = false },
+  { contributor, asset, amount, authorization, nativeETH = false },
   context,
 ) {
   const { treasury } = context;
@@ -135,11 +137,11 @@ export async function planIntake(
       const gasLimit = routeGas + 700000n;
       const options = { from: contributor, gasLimit };
       const [, converted] = nativeETH
-        ? await treasury.contributeETH.staticCall(plan, {
+        ? await treasury.contributeETH.staticCall(plan, authorization, {
             ...options,
             value: amount,
           })
-        : await treasury.contribute.staticCall(asset, amount, plan, options);
+        : await treasury.contribute.staticCall(asset, amount, plan, authorization, options);
       return converted ? { plan, gasLimit } : null;
     },
   );

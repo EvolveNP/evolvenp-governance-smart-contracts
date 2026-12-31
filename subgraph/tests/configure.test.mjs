@@ -18,7 +18,7 @@ test('both network configs render the full event manifest and deployment block',
     assert(manifest.includes('address: "0x00000000000000000000000000000000000000ab"'));
     assert(manifest.includes('startBlock: 123'));
     assert(!manifest.includes('{{'));
-    assert.equal([...manifest.matchAll(/- event:/g)].length, 16);
+    assert.equal([...manifest.matchAll(/- event:/g)].length, 22);
   }
 });
 

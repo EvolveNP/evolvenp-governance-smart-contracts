@@ -78,6 +78,9 @@ contract DeployTreasury is Script {
         vm.serializeUint(key, "chainId", block.chainid);
         vm.serializeAddress(key, "deployer", config.deployer);
         vm.serializeAddress(key, "foundationSafe", config.foundationSafe);
+        vm.serializeAddress(key, "screeningAdmin", config.conversion.screeningAdmin);
+        vm.serializeAddress(key, "screeningSigner", config.conversion.screeningSigner);
+        vm.serializeAddress(key, "managementFeeRecipient", config.conversion.managementFeeRecipient);
         vm.serializeAddress(key, "usdc", config.usdc);
         vm.serializeAddress(key, "weth", config.weth);
         vm.serializeBytes32(key, "configHash", keccak256(bytes(vm.readFile(configPath))));
@@ -99,6 +102,9 @@ contract DeployTreasury is Script {
         config.chainId = readUint(json, ".chainId");
         config.deployer = vm.parseJsonAddress(json, ".deployer");
         config.foundationSafe = vm.parseJsonAddress(json, ".foundationSafe");
+        config.conversion.screeningAdmin = vm.parseJsonAddress(json, ".screeningAdmin");
+        config.conversion.screeningSigner = vm.parseJsonAddress(json, ".screeningSigner");
+        config.conversion.managementFeeRecipient = vm.parseJsonAddress(json, ".managementFeeRecipient");
         config.usdc = vm.parseJsonAddress(json, ".usdc");
         config.weth = vm.parseJsonAddress(json, ".weth");
         config.conversion.safeguards = AssetConversion.Safeguards({
@@ -130,6 +136,12 @@ contract DeployTreasury is Script {
         // require(threshold != 0 && threshold <= owners.length, "Invalid Safe threshold");
         require(config.usdc.code.length != 0 && config.weth.code.length != 0, "Tokens must contain code");
         require(config.usdc != config.weth, "USDC and WETH must differ");
+        require(
+            config.conversion.screeningAdmin.code.length > 0
+                && config.conversion.screeningAdmin != config.foundationSafe,
+            "Invalid screening multisig"
+        );
+        require(config.conversion.managementFeeRecipient != address(0), "Missing fee recipient");
         AssetConversion.validateSafeguards(config.conversion.safeguards);
         RoutedConversion.Integration memory integration = config.conversion.integration;
         address[3] memory endpoints = [integration.universalRouter, integration.v3Quoter, integration.v3Factory];
@@ -163,6 +175,12 @@ contract DeployTreasury is Script {
         );
         FoundationGrantTreasury treasury = FoundationGrantTreasury(proxy);
         require(treasury.foundationAddress() == config.foundationSafe, "Wrong Foundation Safe");
+        require(treasury.screeningAdmin() == config.conversion.screeningAdmin, "Wrong screeningAdmin");
+        require(treasury.screeningSigner() == config.conversion.screeningSigner, "Wrong screeningSigner");
+        require(
+            treasury.managementFeeRecipient() == config.conversion.managementFeeRecipient,
+            "Wrong managementFeeRecipient"
+        );
         require(treasury.usdc() == config.usdc && treasury.weth() == config.weth, "Wrong treasury tokens");
         require(treasury.conversionPaused(), "Conversions must start paused");
         require(
