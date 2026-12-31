@@ -9,7 +9,11 @@ import {IWETH} from "./interfaces/IWETH.sol";
 import {AssetConversion} from "./libraries/AssetConversion.sol";
 import {RoutedConversion} from "./libraries/RoutedConversion.sol";
 
-contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable {
+import {EIP712Upgradeable} from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
+import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
+contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable, EIP712Upgradeable {
     using SafeERC20 for IERC20;
 
     uint256 private constant INTAKE_ROUTE_VALIDATION_GAS = 2_500_000;
@@ -27,7 +31,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         address target;
     }
 
+    struct ScreeningAuthorization {
+        uint256 nonce;
+        uint256 deadline;
+        bytes signature;
+    }
+
     struct ConversionConfig {
+        address screeningAdmin;
+        address screeningSigner;
+        address managementFeeRecipient;
         AssetConversion.Safeguards safeguards;
         RoutedConversion.Integration integration;
         address[] operators;
@@ -131,6 +144,93 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         uint256 indexed contributionId, address indexed contributor, address indexed asset, uint256 amount
     );
 
+    uint256 public constant BASE = 1e18;
+    uint256 public constant MANAGEMENT_FEE = 25e15;
+    bytes32 public constant SCREENING_TYPEHASH = keccak256(
+        "ScreeningAuthorization(address contributor,address asset,uint256 amount,uint256 nonce,uint256 deadline,uint256 signerVersion)"
+    );
+    address public screeningAdmin;
+    address public screeningSigner;
+    address public managementFeeRecipient;
+    uint256 public signerVersion;
+    mapping(address => mapping(uint256 => bool)) public usedScreeningNonces;
+
+    error OnlyScreeningAdmin();
+    error ScreeningDisabled();
+    error ScreeningExpired();
+    error ScreeningNonceUsed();
+    error InvalidScreeningSignature();
+    event ScreeningAdminConfigured(address indexed admin);
+    event ScreeningSignerUpdated(address indexed previousSigner, address indexed newSigner, uint256 version);
+    event ManagementFeeRecipientUpdated(address indexed previousRecipient, address indexed newRecipient);
+    event ScreeningAuthorizationUsed(
+        uint256 indexed contributionId, address indexed contributor, uint256 nonce, uint256 version
+    );
+    event ManagementFeeCollected(
+        uint256 indexed contributionId, address indexed recipient, uint256 grossUSDC, uint256 feeUSDC, uint256 netUSDC
+    );
+
+    modifier onlyScreeningAdmin() {
+        if (msg.sender != screeningAdmin) revert OnlyScreeningAdmin();
+        _;
+    }
+
+    function setScreeningSigner(address signer) external onlyScreeningAdmin {
+        if (signer == address(0)) revert InvalidAddress();
+        _setSigner(signer);
+    }
+
+    function revokeScreeningSigner() external onlyScreeningAdmin {
+        _setSigner(address(0));
+    }
+
+    function _setSigner(address signer) private {
+        if (
+            signer == foundationAddress || signer == screeningAdmin || signer == address(this)
+                || conversionOperators[signer]
+        ) revert InvalidAddress();
+        emit ScreeningSignerUpdated(screeningSigner, signer, ++signerVersion);
+        screeningSigner = signer;
+    }
+
+    function setManagementFeeRecipient(address recipient) external onlyByFoundation {
+        _setRecipient(recipient);
+    }
+
+    function _setRecipient(address recipient) private {
+        if (recipient == address(0) || recipient == address(this) || recipient == usdc) revert InvalidAddress();
+        emit ManagementFeeRecipientUpdated(managementFeeRecipient, recipient);
+        managementFeeRecipient = recipient;
+    }
+
+    function _screen(address asset, uint256 amount, ScreeningAuthorization calldata auth) private {
+        address signer = screeningSigner;
+        if (signer == address(0)) revert ScreeningDisabled();
+        if (auth.deadline < block.timestamp) revert ScreeningExpired();
+        if (usedScreeningNonces[msg.sender][auth.nonce]) revert ScreeningNonceUsed();
+        bytes32 digest = _hashTypedDataV4(
+            keccak256(
+                abi.encode(SCREENING_TYPEHASH, msg.sender, asset, amount, auth.nonce, auth.deadline, signerVersion)
+            )
+        );
+        (address recovered,,) = ECDSA.tryRecover(digest, auth.signature);
+        if (recovered != signer) revert InvalidScreeningSignature();
+        usedScreeningNonces[msg.sender][auth.nonce] = true;
+        emit ScreeningAuthorizationUsed(contributionCount + 1, msg.sender, auth.nonce, signerVersion);
+    }
+
+    /// @dev Compute the incremental fee on cumulative gross proceeds, including rounding dust.
+    function _settleUSDC(uint256 id, uint256 gross) private {
+        Contribution storage c = contributions[id];
+        uint256 previous = c.cumulativeUSDC;
+        c.cumulativeUSDC = previous + gross;
+        uint256 fee = Math.mulDiv(c.cumulativeUSDC, MANAGEMENT_FEE, BASE) - Math.mulDiv(previous, MANAGEMENT_FEE, BASE);
+        address recipient = managementFeeRecipient;
+        if (fee != 0) IERC20(usdc).safeTransfer(recipient, fee);
+        availableUSDC += gross - fee;
+        emit ManagementFeeCollected(id, recipient, gross, fee, gross - fee);
+    }
+
     /// @dev Restricts the decorated function to the fixed Foundation governance address.
     modifier onlyByFoundation() {
         _checkFoundation();
@@ -158,9 +258,18 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
         }
         __ReentrancyGuard_init();
         __UUPSUpgradeable_init();
+        __EIP712_init("FoundationGrantTreasury", "1");
         foundationAddress = _foundationAddress;
         usdc = _usdc;
         weth = _weth;
+        if (
+            _config.screeningAdmin.code.length == 0 || _config.screeningAdmin == _foundationAddress
+                || _config.screeningAdmin == address(this)
+        ) revert InvalidAddress();
+        screeningAdmin = _config.screeningAdmin;
+        emit ScreeningAdminConfigured(screeningAdmin);
+        _setRecipient(_config.managementFeeRecipient);
+        _setSigner(_config.screeningSigner);
         conversionPaused = true;
 
         _setSafeguards(_config.safeguards);
@@ -181,13 +290,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// @param _asset Allowlisted contribution token.
     /// @param _amount Exact contribution amount in base units.
     /// @param _plan Plan with contributionId zero. Use backend None to skip conversion.
+    /// @param authorization Single-use backend screening approval. Native ETH uses address zero.
     /// @return contributionId Newly recorded contribution ID.
     /// @return converted Whether the quoted portion converted.
-    function contribute(address _asset, uint256 _amount, RoutedConversion.Plan calldata _plan)
-        external
-        nonReentrant
-        returns (uint256 contributionId, bool converted)
-    {
+    function contribute(
+        address _asset,
+        uint256 _amount,
+        RoutedConversion.Plan calldata _plan,
+        ScreeningAuthorization calldata authorization
+    ) external nonReentrant returns (uint256 contributionId, bool converted) {
+        _screen(_asset, _amount, authorization);
         contributionId = _receiveContribution(_asset, _amount);
         converted = _tryIntakePlan(contributionId, _asset, _plan);
     }
@@ -208,14 +320,16 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
 
     /// @notice Wraps and records native ETH, then attempts the submitted WETH conversion route.
     /// @param _plan Plan with contributionId zero. Use backend None to skip conversion.
+    /// @param authorization Single-use backend screening approval. Native ETH uses address zero.
     /// @return contributionId Newly recorded contribution ID.
     /// @return converted Whether the quoted portion converted.
-    function contributeETH(RoutedConversion.Plan calldata _plan)
+    function contributeETH(RoutedConversion.Plan calldata _plan, ScreeningAuthorization calldata authorization)
         external
         payable
         nonReentrant
         returns (uint256 contributionId, bool converted)
     {
+        _screen(address(0), msg.value, authorization);
         contributionId = _receiveETHContribution();
         converted = _tryIntakePlan(contributionId, weth, _plan);
     }
@@ -250,14 +364,14 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
             amount: amount,
             timestamp: block.timestamp,
             remainingInput: isUSDC ? 0 : amount,
-            cumulativeUSDC: isUSDC ? amount : 0,
+            cumulativeUSDC: 0,
             nextAttemptAt: isUSDC ? 0 : block.timestamp,
             status: isUSDC ? Status.Converted : Status.Pending
         });
-        if (isUSDC) availableUSDC += amount;
-        else pendingBalances[asset] += amount;
+        if (!isUSDC) pendingBalances[asset] += amount;
 
         emit ContributionReceived(contributionId, msg.sender, asset, amount);
+        if (isUSDC) _settleUSDC(contributionId, amount);
     }
 
     /// @dev Bounds intake plan execution and preserves the recorded contribution if it reverts.
@@ -338,7 +452,9 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     /// @param _operator Nonzero conversion operator.
     /// @param _allowed Whether the operator can submit conversions.
     function _setConversionOperator(address _operator, bool _allowed) private {
-        if (_operator == address(0)) revert InvalidAddress();
+        if (_operator == address(0) || (_allowed && (_operator == screeningAdmin || _operator == screeningSigner))) {
+            revert InvalidAddress();
+        }
         conversionOperators[_operator] = _allowed;
         emit ConversionOperatorUpdated(_operator, _allowed);
     }
@@ -511,11 +627,11 @@ contract FoundationGrantTreasury is ReentrancyGuardUpgradeable, UUPSUpgradeable 
     ) private {
         Contribution storage contribution = contributions[_contributionId];
         contribution.remainingInput -= _amountIn;
-        contribution.cumulativeUSDC += _proceeds;
+
         contribution.nextAttemptAt = contribution.remainingInput == 0 ? 0 : block.timestamp;
         if (contribution.remainingInput == 0) contribution.status = Status.Converted;
         pendingBalances[contribution.asset] -= _amountIn;
-        availableUSDC += _proceeds;
+        _settleUSDC(_contributionId, _proceeds);
         emit ContributionConverted(
             _contributionId, contribution.asset, _amountIn, _proceeds, contribution.remainingInput
         );

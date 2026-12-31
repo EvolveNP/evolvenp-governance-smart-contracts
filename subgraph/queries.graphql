@@ -3,6 +3,7 @@
 query TreasuryOverview($treasury: ID!) {
   treasury(id: $treasury) {
     id address foundation usdc weth conversionPaused implementation initializedVersion
+    screeningAdmin screeningSigner signerVersion managementFeeRecipient totalManagementFeeUSDC
     availableUSDC totalDirectUSDC totalConvertedUSDC totalPaidUSDC pendingTicketUSDC
     contributionCount ticketCount lastBlock lastTimestamp
     safeguards {
@@ -23,7 +24,7 @@ query ContributorHistory($treasury: String!, $contributor: Bytes!, $first: Int!,
     orderDirection: desc
     where: { treasury: $treasury, contributor: $contributor, contributionId_lt: $beforeId }
   ) {
-    id contributionId contributor amount timestamp remainingInput cumulativeUSDC nextAttemptAt
+    id contributionId contributor amount timestamp remainingInput cumulativeUSDC managementFeeUSDC nextAttemptAt
     status failedAttempts attemptCount transactionHash asset { address name symbol decimals }
   }
 }
@@ -35,7 +36,7 @@ query ConversionQueue($treasury: String!, $first: Int!, $afterId: BigInt!) {
     orderDirection: asc
     where: { treasury: $treasury, status: PENDING, contributionId_gt: $afterId }
   ) {
-    id contributionId contributor amount remainingInput cumulativeUSDC nextAttemptAt failedAttempts
+    id contributionId contributor amount remainingInput cumulativeUSDC managementFeeUSDC nextAttemptAt failedAttempts
     asset { address name symbol decimals allowed pendingBalance }
   }
 }

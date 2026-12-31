@@ -10,6 +10,11 @@ type Treasury @entity(immutable: false) {
   weth: Bytes!
   conversionPaused: Boolean!
   availableUSDC: BigInt!
+  screeningAdmin: Bytes
+  screeningSigner: Bytes
+  signerVersion: BigInt
+  managementFeeRecipient: Bytes
+  totalManagementFeeUSDC: BigInt!
   totalDirectUSDC: BigInt!
   totalConvertedUSDC: BigInt!
   totalPaidUSDC: BigInt!
@@ -70,6 +75,7 @@ type Contribution @entity(immutable: false) {
   timestamp: BigInt!
   remainingInput: BigInt!
   cumulativeUSDC: BigInt!
+  managementFeeUSDC: BigInt!
   nextAttemptAt: BigInt!
   status: ContributionStatus!
   failedAttempts: BigInt!
@@ -114,6 +120,12 @@ type Ticket @entity(immutable: false) {
 }
 
 enum OperationType {
+  SCREENING_ADMIN_CONFIGURED
+  SCREENING_SIGNER_UPDATED
+  MANAGEMENT_FEE_RECIPIENT_UPDATED
+  SCREENING_AUTHORIZATION_USED
+  MANAGEMENT_FEE_COLLECTED
+  EIP712_DOMAIN_CHANGED
   ASSET_ALLOWLIST_UPDATED
   CONTRIBUTION_CONVERTED
   CONTRIBUTION_RECEIVED
@@ -160,6 +172,15 @@ type Operation @entity(immutable: true) {
   ticketId: BigInt
   recipient: Bytes
   version: BigInt
+  nonce: BigInt
+  admin: Bytes
+  previousSigner: Bytes
+  newSigner: Bytes
+  previousRecipient: Bytes
+  newRecipient: Bytes
+  grossUSDC: BigInt
+  feeUSDC: BigInt
+  netUSDC: BigInt
   backend: Int
   usedFallback: Boolean
   integrationUniversalRouter: Bytes

@@ -245,3 +245,26 @@ test('metadata failures do not block allowlisting or erase prior successful read
   assert.equal(asset().totalContributed.toString(), '1000');
   assert.equal(h.metadataCalls.length, 6);
 });
+
+test('screening history and direct and partial fees reconcile with net grant funds', () => {
+  const h = harness();
+  h.send('ScreeningAdminConfigured', { admin: hex(8) });
+  h.send('ScreeningSignerUpdated', { previousSigner: hex(0), newSigner: hex(9), version: integer(1) });
+  h.send('ManagementFeeRecipientUpdated', { previousRecipient: hex(0), newRecipient: hex(10) });
+  const fee = (id, gross, amount) => h.send('ManagementFeeCollected', {
+    contributionId: integer(id), recipient: hex(10), grossUSDC: integer(gross),
+    feeUSDC: integer(amount), netUSDC: integer(gross - amount),
+  });
+  h.send('ScreeningAuthorizationUsed', { contributionId: integer(1), contributor: donor, nonce: integer(42), version: integer(1) });
+  receive(h, 1, usdc, 1000);
+  fee(1, 1000, 25);
+  receive(h, 2, weth, 1000);
+  fee(2, 396, 9);
+  convert(h, 400, 396, 600);
+  fee(2, 594, 15);
+  convert(h, 600, 594, 0);
+  assert.equal(h.treasury().availableUSDC.toString(), '1941');
+  assert.equal(h.treasury().totalManagementFeeUSDC.toString(), '49');
+  assert.equal(h.contribution(2).managementFeeUSDC.toString(), '24');
+  assert.equal(h.contribution(2).cumulativeUSDC.toString(), '990');
+});

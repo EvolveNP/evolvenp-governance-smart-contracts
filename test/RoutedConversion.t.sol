@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.20;
+import {signedIntake} from "./TreasuryInitialization.sol";
 
 import {emptyIntakePlan} from "./TreasuryInitialization.sol";
 import {Test} from "forge-std/Test.sol";
@@ -168,13 +169,16 @@ contract RoutedConversionTest is Test {
         token.mint(donor, 10000);
         vm.startPrank(donor);
         token.approve(address(treasury), 10000);
-        treasury.contribute(address(token), 1000, emptyIntakePlan());
+        treasury.contribute(address(token), 1000, emptyIntakePlan(), signedIntake(treasury, address(token), 1000));
         vm.stopPrank();
         vm.prank(safe);
         treasury.setConversionPaused(false);
     }
 
     function _initialConfig() internal view returns (FoundationGrantTreasury.ConversionConfig memory config) {
+        config.screeningSigner = 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf;
+        config.screeningAdmin = address(extraEndpoint);
+        config.managementFeeRecipient = address(0xfee);
         config.safeguards = limits;
         config.integration = integration;
         config.operators = new address[](1);
@@ -186,21 +190,43 @@ contract RoutedConversionTest is Test {
             FoundationGrantTreasury.InitialRoutingPermission(RoutedConversion.Permission.Intermediate, address(bridge));
     }
 
+    function test_RetryAfterRevocationChargesCumulativeFeeOnlyOnSettlement() public {
+        RoutedConversion.Plan memory plan = _plan(RoutedConversion.Backend.UniswapV3, RoutedConversion.Backend.None);
+        universal.setLeaveDust(true);
+        assertFalse(_attempt(plan));
+        assertEq(usdc.balanceOf(address(0xfee)), 0);
+        universal.setLeaveDust(false);
+        vm.prank(treasury.screeningAdmin());
+        treasury.revokeScreeningSigner();
+        vm.warp(block.timestamp + 3601);
+        plan.deadline = block.timestamp + 60;
+        plan.amountIn = 400;
+        plan.minimumUSDC = 390;
+        assertTrue(_attempt(plan));
+        assertEq(usdc.balanceOf(address(0xfee)), 9);
+        plan.amountIn = 600;
+        plan.minimumUSDC = 588;
+        assertTrue(_attempt(plan));
+        assertEq(usdc.balanceOf(address(0xfee)), 24);
+        _assertSettled(990);
+    }
+
     function test_ReusablePlanOnlyConvertsEachNewDeposit() public {
         RoutedConversion.Plan memory plan = _intakePlan(address(token));
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        (uint256 id, bool converted) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertTrue(converted);
         assertFalse(treasury.conversionOperators(donor));
         assertEq(id, 2);
-        assertEq(treasury.availableUSDC(), 990);
+        assertEq(treasury.availableUSDC(), 966);
         assertEq(universal.calls(), 1);
 
         vm.prank(donor);
-        (id, converted) = treasury.contribute(address(token), 1000, plan);
+        (id, converted) = treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertTrue(converted);
         assertEq(id, 3);
-        assertEq(treasury.availableUSDC(), 1980);
+        assertEq(treasury.availableUSDC(), 1932);
         assertEq(treasury.pendingBalances(address(token)), 1000);
         (,,,,, uint256 remaining,,,) = treasury.contributions(1);
         assertEq(remaining, 1000);
@@ -210,12 +236,14 @@ contract RoutedConversionTest is Test {
         RoutedConversion.Plan memory plan = _intakePlan(address(token));
         plan.amountIn = 1001;
         vm.prank(donor);
-        (, bool converted) = treasury.contribute(address(token), 1000, plan);
+        (, bool converted) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertFalse(converted);
         plan.amountIn = 1000;
         vm.warp(plan.deadline + 1);
         vm.prank(donor);
-        (uint256 id, bool settled) = treasury.contribute(address(token), 1000, plan);
+        (uint256 id, bool settled) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertFalse(settled);
         assertEq(treasury.failedAttempts(id), 0);
         assertEq(treasury.pendingBalances(address(token)), 3000);
@@ -228,9 +256,9 @@ contract RoutedConversionTest is Test {
         RoutedConversion.Plan memory plan = _intakePlan(address(weth));
         vm.deal(donor, 1 ether);
         vm.prank(donor);
-        (, bool converted) = treasury.contributeETH{value: 1000}(plan);
+        (, bool converted) = treasury.contributeETH{value: 1000}(plan, signedIntake(treasury, address(0), 1000));
         assertTrue(converted);
-        assertEq(treasury.availableUSDC(), 990);
+        assertEq(treasury.availableUSDC(), 966);
         assertEq(treasury.pendingBalances(address(weth)), 0);
     }
 
@@ -238,13 +266,14 @@ contract RoutedConversionTest is Test {
         RoutedConversion.Plan memory plan = _intakePlan(address(token));
         plan.contributionId = 1;
         vm.prank(donor);
-        (, bool converted) = treasury.contribute(address(token), 1000, plan);
+        (, bool converted) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertFalse(converted);
 
         plan.contributionId = 0;
         plan.primary.data = hex"ff";
         vm.prank(donor);
-        (, converted) = treasury.contribute(address(token), 1000, plan);
+        (, converted) = treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 3000);
         vm.expectRevert(FoundationGrantTreasury.OnlySelf.selector);
@@ -255,7 +284,8 @@ contract RoutedConversionTest is Test {
         RoutedConversion.Plan memory plan = _intakePlan(address(token));
         universal.setBroken(true);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        (uint256 id, bool converted) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertFalse(converted);
         assertEq(treasury.failedAttempts(id), 1);
         assertEq(treasury.failedAttempts(1), 0);
@@ -273,10 +303,11 @@ contract RoutedConversionTest is Test {
         vm.expectEmit(true, true, false, true, address(treasury));
         emit RouteSettled(2, RoutedConversion.Backend.UniswapV3, true);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        (uint256 id, bool converted) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertTrue(converted);
         assertEq(treasury.failedAttempts(id), 0);
-        assertEq(treasury.availableUSDC(), 990);
+        assertEq(treasury.availableUSDC(), 966);
         assertEq(treasury.pendingBalances(address(token)), 1000);
     }
 
@@ -284,7 +315,8 @@ contract RoutedConversionTest is Test {
         RoutedConversion.Plan memory plan = _intakePlan(address(token));
         _permission(address(referencePool), false);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        (uint256 id, bool converted) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertFalse(converted);
         assertEq(treasury.failedAttempts(id), 0);
         assertEq(treasury.pendingBalances(address(token)), 2000);
@@ -297,7 +329,8 @@ contract RoutedConversionTest is Test {
         vm.prank(safe);
         treasury.setConversionPaused(true);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, plan);
+        (uint256 id, bool converted) =
+            treasury.contribute(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
 
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 2000);
@@ -307,7 +340,8 @@ contract RoutedConversionTest is Test {
     function test_IntakeWithLimitedGasPreservesContribution() public {
         RoutedConversion.Plan memory plan = _intakePlan(address(token));
         vm.prank(donor);
-        (, bool converted) = treasury.contribute{gas: 300_000}(address(token), 1000, plan);
+        (, bool converted) =
+            treasury.contribute{gas: 300_000}(address(token), 1000, plan, signedIntake(treasury, address(token), 1000));
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 2000);
     }
@@ -322,7 +356,8 @@ contract RoutedConversionTest is Test {
 
     function test_EmptyPlanRecordsContributionWithoutRouting() public {
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contribute(address(token), 1000, emptyIntakePlan());
+        (uint256 id, bool converted) =
+            treasury.contribute(address(token), 1000, emptyIntakePlan(), signedIntake(treasury, address(token), 1000));
 
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(token)), 2000);
@@ -336,7 +371,8 @@ contract RoutedConversionTest is Test {
         treasury.setAssetAllowed(address(weth), true);
         vm.deal(donor, 1 ether);
         vm.prank(donor);
-        (uint256 id, bool converted) = treasury.contributeETH{value: 1000}(emptyIntakePlan());
+        (uint256 id, bool converted) =
+            treasury.contributeETH{value: 1000}(emptyIntakePlan(), signedIntake(treasury, address(0), 1000));
 
         assertFalse(converted);
         assertEq(treasury.pendingBalances(address(weth)), 1000);
@@ -365,7 +401,7 @@ contract RoutedConversionTest is Test {
         universal.setLowOutputFee(500);
         assertTrue(_attempt(plan));
         _assertSettled(990);
-        assertEq(usdc.balanceOf(address(treasury)), 5990);
+        assertEq(usdc.balanceOf(address(treasury)), 5966);
     }
 
     function test_InnerOutOfGasPreservesGasForFallback() public {
@@ -429,14 +465,14 @@ contract RoutedConversionTest is Test {
         plan.amountIn = 400;
         plan.minimumUSDC = 390;
         assertTrue(_attempt(plan));
-        assertEq(treasury.availableUSDC(), 396);
+        assertEq(treasury.availableUSDC(), 387);
         assertEq(treasury.pendingBalances(address(token)), 600);
         vm.startPrank(safe);
-        uint256 ticket = treasury.createTicket(donor, 396, keccak256("application"));
+        uint256 ticket = treasury.createTicket(donor, 387, keccak256("application"));
         treasury.payGrant(ticket);
         vm.stopPrank();
         assertEq(treasury.availableUSDC(), 0);
-        assertEq(usdc.balanceOf(donor), 396);
+        assertEq(usdc.balanceOf(donor), 387);
     }
 
     function test_RoutedHelperSelfOnly() public {
@@ -930,7 +966,7 @@ contract RoutedConversionTest is Test {
         plan.minimumUSDC = portion * 98 / 100;
         assertTrue(_attempt(plan));
         assertEq(treasury.pendingBalances(address(token)), 1000 - portion);
-        assertEq(treasury.availableUSDC(), portion * 99 / 100);
+        assertEq(treasury.availableUSDC(), portion * 99 / 100 - (portion * 99 / 100) / 40);
     }
 
     function _attempt(RoutedConversion.Plan memory _planValue) internal returns (bool) {
@@ -939,7 +975,7 @@ contract RoutedConversionTest is Test {
     }
 
     function _assertSettled(uint256 _proceeds) internal view {
-        assertEq(treasury.availableUSDC(), _proceeds);
+        assertEq(treasury.availableUSDC(), _proceeds - _proceeds / 40);
         assertEq(treasury.pendingBalances(address(token)), 0);
         (,,,,, uint256 remaining, uint256 cumulative,, FoundationGrantTreasury.Status status) =
             treasury.contributions(1);

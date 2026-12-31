@@ -18,6 +18,7 @@ export function getTreasury(event: ethereum.Event): Treasury {
     treasury.usdc = contract.usdc();
     treasury.weth = contract.weth();
     treasury.conversionPaused = true;
+    treasury.totalManagementFeeUSDC = BigInt.zero();
     treasury.availableUSDC = BigInt.zero();
     treasury.totalDirectUSDC = BigInt.zero();
     treasury.totalConvertedUSDC = BigInt.zero();

@@ -34,6 +34,8 @@ contract DeployTreasuryTest is Test {
         writeString(".chainId", vm.toString(block.chainid));
         writeAddress(".deployer", address(this));
         writeAddress(".foundationSafe", address(new DeploymentSafeMock()));
+        writeAddress(".screeningAdmin", address(new DeploymentSafeMock()));
+        writeAddress(".managementFeeRecipient", address(0xfee));
         address usdc = address(new IntakeToken(6));
         address weth = address(new IntakeWETH());
         writeAddress(".usdc", usdc);

@@ -23,7 +23,7 @@ Excluded: cross-chain execution, top-level signed-order API selectors, developer
 ## 2. Existing repository and required changes
 
 - The repository uses Foundry. The default sample contract, test, and deployment script have been removed.
-- `src/FoundationGrantTreasury.sol` implements `contribute(asset, amount, plan)`, payable `contributeETH(plan)`, and Safe-only `setAssetAllowed(token, allowed)`, with OpenZeppelin SafeERC20 and reentrancy protection.
+- `src/FoundationGrantTreasury.sol` implements `contribute(asset, amount, plan, authorization)`, payable `contributeETH(plan, authorization)`, and Safe-only `setAssetAllowed(token, allowed)`, with OpenZeppelin SafeERC20 and reentrancy protection.
 - Per-contribution records, aggregate pending token balances, and `availableUSDC` replace the original ambiguous single balance.
 - The constructor takes fixed Foundation Safe, USDC, and WETH addresses. USDC and WETH must be distinct deployed contracts. Tokens, including USDC and WETH, start disabled and require Safe approval.
 - Native ETH intake requires allowlisted WETH and wraps only `msg.value`; contribution records use WETH as the input asset. Plain ETH transfers are rejected; forced ETH does not enter official accounting. Intake verifies exact token balance increases; rebasing tokens must remain excluded by compatibility review.
@@ -41,7 +41,7 @@ The source describes a proposed V1 architecture. This spec adopts its core behav
 | --- | --- | --- |
 | Foundation Safe | Mainnet address, owners, threshold, and verification that enabled modules cannot bypass intended board approval | Deployment and Safe integration |
 | Assets | Initial token addresses, compatibility review, decimals, and initial USDC allowlist status | Intake configuration |
-| Native ETH | Implemented through `contributeETH(plan)`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
+| Native ETH | Implemented through `contributeETH(plan, authorization)`; deploy with a verified WETH endpoint and enable WETH through Safe | Deployment configuration |
 | Supported exchange interface | Uniswap V3 through a reviewed Universal Router with approved pools and intermediate tokens | Deployment and routing |
 | Price validation | Implemented automatic V3 reference discovery independent of execution, current/harmonic liquidity, spot deviation, native venue quotes and measured settlement in base units; approve source suitability and limits. External USD feeds are not implemented | Production configuration |
 | Shared numeric limits | Price impact, deviation, slippage, quote validity, and maximum execution deadline | Safeguards configuration |
@@ -70,8 +70,8 @@ Amounts use integer base units. Normalize decimal values explicitly in pricing l
 
 | Interface | Required behavior |
 | --- | --- |
-| `contribute(address asset, uint256 amount, RoutedConversion.Plan plan)` | Open to any wallet; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise attempt conversion with a conversion plan when supplied and preserve any pending input for retry |
-| `contributeETH(plan)` | Payable, open to any wallet; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, record the WETH contribution using the shared ID sequence/event, and attempt conversion with a conversion plan when supplied |
+| `contribute(address asset, uint256 amount, RoutedConversion.Plan plan, ScreeningAuthorization authorization)` | Require backend screening approval; validate allowlist and positive amount; pull ERC-20 funds; record actual received amount and emit `ContributionReceived`; credit allowlisted USDC directly as complete, otherwise attempt conversion with a conversion plan when supplied and preserve any pending input for retry |
+| `contributeETH(plan, authorization)` | Payable with backend screening approval; require positive value and allowlisted WETH; wrap exactly `msg.value`, verify received WETH, record the WETH contribution using the shared ID sequence/event, and attempt conversion with a conversion plan when supplied |
 | `initialize(foundationAddress, usdc, weth, conversionConfig)` | Called once by the proxy constructor to validate and install safeguards, endpoints, operators and routing permissions; conversions start paused |
 | `upgradeToAndCall(newImplementation, data)` | Foundation only through the proxy; install a UUPS-compatible implementation and optionally run migration calldata atomically |
 | `setAssetAllowed(address token, bool allowed)` | Safe only; emit `AssetAllowlistUpdated`; removal blocks new intake and conversion without deleting pending balances |
@@ -103,7 +103,7 @@ Before moving assets, verify:
 8. Minimum output follows `validatedQuoteOut * (1e18 - slippage) / 1e18`, with safe arithmetic, rounding behavior, and decimal handling defined. Safeguard percentages are `uint256` fractions scaled to `1e18 = 100%` (for example, `1e16 = 1%`).
 9. Deadline is short and bounded, output recipient is this treasury, and router access is limited to the selected input portion.
 
-Authorize only the selected input, execute the constrained swap, clear residual allowance, and measure the actual USDC balance increase. Exclude previously held USDC from proceeds. On success, reduce `remainingInput`, increase `cumulativeUSDC` and `availableUSDC`, and emit a portion settlement event. Mark complete only when remaining input is zero. Every subsequent portion needs a fresh quote and independent validation. [Source: pp. 4-6]
+Authorize only the selected input, execute the constrained swap, clear residual allowance, and measure the actual USDC balance increase. Exclude previously held USDC from proceeds. On success, reduce `remainingInput`, increase `cumulativeUSDC` by gross proceeds and `availableUSDC` by proceeds net of the 2.5% management fee, and emit a portion settlement event. Mark complete only when remaining input is zero. Every subsequent portion needs a fresh quote and independent validation. [Source: pp. 4-6]
 
 ### Failure and repair behavior
 
